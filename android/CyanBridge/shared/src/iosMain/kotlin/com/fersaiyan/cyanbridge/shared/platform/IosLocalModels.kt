@@ -3,6 +3,7 @@ package com.fersaiyan.cyanbridge.shared.platform
 import com.fersaiyan.cyanbridge.shared.transcription.IosParakeet
 import com.fersaiyan.cyanbridge.shared.ui.dialog.AppDialogs
 import com.fersaiyan.cyanbridge.shared.ui.dialog.AppDialogAction
+import com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy
 import com.fersaiyan.cyanbridge.shared.settings.LocalizedPromptDefaults
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -1419,8 +1420,10 @@ object IosLocalModels {
 
     private fun startDownload(entry: LocalModelCatalogEntry, token: String) {
         val source = entry.sourceUrl ?: return
+        if (!UrlSecurityPolicy.isHttpsUrl(source)) return
+        if (!UrlSecurityPolicy.isSafeFilename(entry.expectedFilename)) return
         val url = NSURL.URLWithString(source) ?: return
-        val authorization = if (token.isNotBlank() && url.host?.endsWith("huggingface.co") == true) "Bearer ${token.trim()}" else ""
+        val authorization = if (token.isNotBlank() && UrlSecurityPolicy.isHuggingFaceHttpsUrl(source)) "Bearer ${token.trim()}" else ""
         // Android 2.6.0 checks size, format and checksum before the model counts as installed: the download goes to a
         // .part file first, and only a checked file gets the model's name.
         val partial = "${pathOf(entry.expectedFilename)}.part"
@@ -1558,7 +1561,7 @@ object IosLocalModels {
             pickerDelegate = null
             val source = url ?: return@ModelPickerDelegate
             val name = source.lastPathComponent ?: return@ModelPickerDelegate
-            if (!isModelFile(name)) {
+            if (!UrlSecurityPolicy.isSafeFilename(name) || !isModelFile(name)) {
                 NSFileManager.defaultManager.removeItemAtURL(source, null)
                 refreshUi { getString(Res.string.i18n_ios_models_not_a_model, name) }
                 return@ModelPickerDelegate

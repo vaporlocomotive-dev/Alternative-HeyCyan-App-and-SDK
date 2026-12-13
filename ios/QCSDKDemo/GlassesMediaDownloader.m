@@ -491,15 +491,8 @@ typedef NS_ENUM(NSInteger, GlassesMediaDownloaderErrorCode) {
                 [self verifyWiFiConnectionAndProceed];
             } else {
                 NSLog(@"🔥 Failed to connect to %@: %@", ip, error.localizedDescription);
-                // If this was the original IP from QCSDK, try it once more with longer timeout
-                if ([ip isEqualToString:@"3.192.168.31"] && timeout <= 5.0) {
-                    NSLog(@"🔥 Retrying original IP with longer timeout...");
-                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                        [self testConnectionToIPWithTimeout:ip timeout:8.0];
-                    });
-                } else {
-                    [self testConnectionWithCommonIPs];
-                }
+                // Fall back to common private glasses IPs when the reported IP fails
+                [self testConnectionWithCommonIPs];
             }
         });
     }];
@@ -630,11 +623,11 @@ typedef NS_ENUM(NSInteger, GlassesMediaDownloaderErrorCode) {
 - (void)performComprehensiveIPScan {
     [self updateStatus:@"Scanning for glasses device..." preview:nil];
 
-    // Expanded list of common glasses IPs
+    // Expanded list of common private glasses IPs (never probe public IPs over cleartext HTTP)
     NSArray *comprehensiveIPs = @[
         @"192.168.43.1", @"192.168.4.1", @"192.168.1.1", @"192.168.0.1",
         @"192.168.31.1", @"192.168.100.1", @"192.168.123.1", @"192.168.137.1",
-        @"3.192.168.31", @"10.0.0.1", @"172.20.10.1"
+        @"10.0.0.1", @"172.20.10.1"
     ];
 
     __block NSString *workingIP = nil;
@@ -783,8 +776,8 @@ typedef NS_ENUM(NSInteger, GlassesMediaDownloaderErrorCode) {
 - (void)testConnectionWithCommonIPs {
     [self updateStatus:@"🔍 Scanning for glasses endpoints..." preview:nil];
 
-    // Prioritized IP list - try most likely ones first
-    NSArray *priorityIPs = @[@"192.168.31.1", @"3.192.168.31", @"192.168.43.1", @"192.168.4.1"];
+    // Prioritized private IP list - try most likely ones first
+    NSArray *priorityIPs = @[@"192.168.31.1", @"192.168.43.1", @"192.168.4.1"];
     NSArray *fallbackIPs = @[@"192.168.1.1", @"192.168.0.1"];
 
     __block NSString *workingIP = nil;
@@ -1270,11 +1263,53 @@ typedef NS_ENUM(NSInteger, GlassesMediaDownloaderErrorCode) {
     [task resume];
 }
 
+- (BOOL)isPrivateIPv4Address:(NSString *)host {
+    if (host.length == 0) { return NO; }
+    NSArray<NSString *> *parts = [host componentsSeparatedByString:@"."];
+    if (parts.count != 4) { return NO; }
+    NSInteger octets[4];
+    NSCharacterSet *nonDigits = NSCharacterSet.decimalDigitCharacterSet.invertedSet;
+    for (NSUInteger i = 0; i < 4; i++) {
+        NSString *part = parts[i];
+        if (part.length == 0 || part.length > 3 || [part rangeOfCharacterFromSet:nonDigits].location != NSNotFound) {
+            return NO;
+        }
+        NSInteger value = [part integerValue];
+        if (value < 0 || value > 255) { return NO; }
+        octets[i] = value;
+    }
+    if (octets[0] == 10) { return YES; }
+    if (octets[0] == 172 && octets[1] >= 16 && octets[1] <= 31) { return YES; }
+    if (octets[0] == 192 && octets[1] == 168) { return YES; }
+    return NO;
+}
+
+- (NSString * _Nullable)sanitizedFilenameFromURL:(NSURL *)fileURL fallbackIndex:(NSUInteger)index {
+    NSString *candidate = fileURL.lastPathComponent;
+    if (candidate.length == 0 || [candidate isEqualToString:@"."] || [candidate isEqualToString:@".."]) {
+        return [NSString stringWithFormat:@"media_%lu", (unsigned long)index];
+    }
+    if ([candidate containsString:@"/"] || [candidate containsString:@"\\"] || [candidate containsString:@".."]) {
+        return nil;
+    }
+    if ([candidate rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound) {
+        return nil;
+    }
+    return candidate;
+}
+
 - (NSArray<NSURL *> *)fileURLsFromManifestString:(NSString *)manifest baseURL:(NSURL *)manifestURL {
+    const NSUInteger maxManifestEntries = 2000;
     NSArray<NSString *> *lines = [manifest componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet];
     NSMutableArray<NSURL *> *fileURLs = [NSMutableArray array];
     NSURL *baseURL = [manifestURL URLByDeletingLastPathComponent];
+    NSString *expectedHost = manifestURL.host.lowercaseString;
+    NSNumber *expectedPort = manifestURL.port;
+    if (![self isPrivateIPv4Address:expectedHost]) {
+        return @[];
+    }
     for (NSString *line in lines) {
+        if (fileURLs.count >= maxManifestEntries) { break; }
         NSString *trimmed = [line stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
         if (trimmed.length == 0) { continue; }
         if ([trimmed hasPrefix:@"#"]) { continue; }
@@ -1282,11 +1317,15 @@ typedef NS_ENUM(NSInteger, GlassesMediaDownloaderErrorCode) {
         if ([trimmed hasPrefix:@"http://"] || [trimmed hasPrefix:@"https://"]) {
             resolvedURL = [NSURL URLWithString:trimmed];
         } else {
-            resolvedURL = [NSURL URLWithString:trimmed relativeToURL:baseURL];
+            resolvedURL = [NSURL URLWithString:trimmed relativeToURL:baseURL].absoluteURL;
         }
-        if (resolvedURL) {
-            [fileURLs addObject:resolvedURL.absoluteURL];
-        }
+        if (!resolvedURL) { continue; }
+        NSString *scheme = resolvedURL.scheme.lowercaseString;
+        if (![scheme isEqualToString:@"http"] && ![scheme isEqualToString:@"https"]) { continue; }
+        if (![resolvedURL.host.lowercaseString isEqualToString:expectedHost]) { continue; }
+        if ((expectedPort != nil || resolvedURL.port != nil) && ![expectedPort isEqual:resolvedURL.port]) { continue; }
+        if (resolvedURL.user != nil || resolvedURL.password != nil) { continue; }
+        [fileURLs addObject:resolvedURL.absoluteURL];
     }
     return fileURLs.copy;
 }
@@ -1327,8 +1366,17 @@ typedef NS_ENUM(NSInteger, GlassesMediaDownloaderErrorCode) {
     }
 
     NSURL *fileURL = fileURLs[index];
-    NSString *filename = fileURL.lastPathComponent.length > 0 ? fileURL.lastPathComponent : [NSString stringWithFormat:@"media_%lu", (unsigned long)index];
-    NSURL *destinationURL = [directoryURL URLByAppendingPathComponent:filename];
+    NSString *filename = [self sanitizedFilenameFromURL:fileURL fallbackIndex:index];
+    NSURL *standardizedDir = directoryURL.URLByStandardizingPath;
+    NSURL *destinationURL = filename ? [standardizedDir URLByAppendingPathComponent:filename].URLByStandardizingPath : nil;
+    NSString *dirPrefix = [standardizedDir.path hasSuffix:@"/"] ? standardizedDir.path : [standardizedDir.path stringByAppendingString:@"/"];
+    if (!filename || !destinationURL || ![destinationURL.path hasPrefix:dirPrefix]) {
+        NSError *error = [NSError errorWithDomain:GlassesMediaDownloaderErrorDomain
+                                             code:GlassesMediaDownloaderErrorCodeFilesystem
+                                         userInfo:@{NSLocalizedDescriptionKey : @"Refused unsafe media filename from manifest."}];
+        [self finishWithError:error];
+        return;
+    }
 
     [self updateStatus:[NSString stringWithFormat:@"Downloading %lu/%lu: %@", (unsigned long)(index + 1), (unsigned long)fileURLs.count, filename] preview:latestPreview];
 

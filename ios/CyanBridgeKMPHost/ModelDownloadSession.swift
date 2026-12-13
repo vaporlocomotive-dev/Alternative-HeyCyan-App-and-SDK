@@ -102,9 +102,13 @@ final class ModelDownloadSession: NSObject, ModelDownloadBridge, URLSessionDownl
     // MARK: - ModelDownloadBridge
 
     func start(modelId: String, url: String, authorization: String, partPath: String) -> Bool {
-        guard let remote = URL(string: url) else { return false }
+        guard let remote = URL(string: url),
+              remote.scheme?.lowercased() == "https",
+              Self.isInsideHomeDirectory(partPath)
+        else { return false }
         let session = activate()
-        let resumeData = takeResumeData(modelId: modelId, url: url)
+        let resumeData = authorization.isEmpty ? takeResumeData(modelId: modelId, url: url) : nil
+        if !authorization.isEmpty { deleteResumeData(modelId: modelId) }
         let task: URLSessionDownloadTask
         if let resumeData {
             task = session.downloadTask(withResumeData: resumeData)
@@ -198,7 +202,9 @@ final class ModelDownloadSession: NSObject, ModelDownloadBridge, URLSessionDownl
         let status = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 0
         // An error page (401, 404...) is not a model: drop it; didCompleteWithError reports the status.
         guard (200...299).contains(status) else { return }
-        let part = URL(fileURLWithPath: Self.resolve(record.part))
+        let resolvedPath = Self.resolve(record.part)
+        guard Self.isInsideHomeDirectory(resolvedPath) else { return }
+        let part = URL(fileURLWithPath: resolvedPath)
         let manager = FileManager.default
         do {
             try manager.createDirectory(at: part.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -216,9 +222,13 @@ final class ModelDownloadSession: NSObject, ModelDownloadBridge, URLSessionDownl
         var message = ""
         var interrupted = false
         if let error = error as NSError? {
-            let cancelledByUser = locked { userCancelled.contains(modelId) }
+            let (cancelledByUser, hasAuthorization, recordUrl): (Bool, Bool, String?) = locked {
+                (userCancelled.contains(modelId), !(authorizations[modelId]?.isEmpty ?? true), records[modelId]?.url)
+            }
             let resumeData = error.userInfo[NSURLSessionDownloadTaskResumeData] as? Data
-            if !cancelledByUser, let resumeData, let url = locked({ records[modelId]?.url }) {
+            // Do not write resume data to disk when an Authorization header was used: URLSession
+            // embeds the serialized URLRequest (and its Bearer token) inside resume data plists.
+            if !cancelledByUser, !hasAuthorization, let resumeData, let url = recordUrl {
                 saveResumeData(resumeData, modelId: modelId, url: url)
             }
             let cancelled = error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled
@@ -355,6 +365,12 @@ final class ModelDownloadSession: NSObject, ModelDownloadBridge, URLSessionDownl
         stored.hasPrefix("~/") ? NSHomeDirectory() + String(stored.dropFirst()) : stored
     }
 
+    private static func isInsideHomeDirectory(_ path: String) -> Bool {
+        let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).standardizedFileURL.path
+        let target = URL(fileURLWithPath: path).standardizedFileURL.path
+        return target.hasPrefix(home + "/")
+    }
+
     // MARK: - Resume data (Library/Caches/model-download-resume)
 
     private static var resumeDirectory: URL {
@@ -369,8 +385,15 @@ final class ModelDownloadSession: NSObject, ModelDownloadBridge, URLSessionDownl
 
     private func saveResumeData(_ data: Data, modelId: String, url: String) {
         do {
-            try FileManager.default.createDirectory(at: Self.resumeDirectory, withIntermediateDirectories: true)
-            try JSONEncoder().encode(ResumeFile(url: url, data: data)).write(to: Self.resumeFile(modelId), options: .atomic)
+            try FileManager.default.createDirectory(
+                at: Self.resumeDirectory,
+                withIntermediateDirectories: true,
+                attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
+            )
+            try JSONEncoder().encode(ResumeFile(url: url, data: data)).write(
+                to: Self.resumeFile(modelId),
+                options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+            )
         } catch {
             downloadLog("could not keep the resume data of \(modelId): \(error.localizedDescription)")
         }

@@ -246,6 +246,7 @@ final class QCSDKGlassesBridge: NSObject, VendorGlassesBridge, QCSDKManagerDeleg
               let characteristic = peripheral.services?.first(where: { $0.uuid == service })?
                   .characteristics?.first(where: { $0.uuid == write })
         else { return false }
+        guard payload.count <= Int(UInt16.max) else { return false }
         var packet = Data([0xBC, command])
         packet.append(Self.littleEndian(UInt16(payload.count)))
         packet.append(Self.littleEndian(Self.crc16Modbus(payload)))
@@ -469,6 +470,10 @@ struct SerialFrameReassembler {
             pending = Data()
         }
         if !pending.isEmpty {
+            guard pending.count + value.count <= Self.maxFrame * 2 else {
+                pending = Data()
+                return drop(value, "exceeding reassembly cap")
+            }
             pending.append(value)
             guard pending.count >= expected else { return [] }
             let frame = Data(pending.prefix(expected))

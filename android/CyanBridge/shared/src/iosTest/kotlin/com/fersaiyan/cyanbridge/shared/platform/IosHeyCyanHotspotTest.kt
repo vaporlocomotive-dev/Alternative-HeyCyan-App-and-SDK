@@ -95,12 +95,16 @@ class IosHeyCyanHotspotTest {
     @Test
     fun candidatesFollowTheReportedAddressesThenTheGateways() {
         assertEquals(
-            listOf("192.168.31.3", "192.168.31.1", "192.168.43.1", "192.168.4.1", "3.192.168.31", "192.168.7.1"),
+            listOf("192.168.31.3", "192.168.31.1", "192.168.43.1", "192.168.4.1", "192.168.7.1"),
             HeyCyanHotspotPlan.ipCandidates("3.192.168.31", notifiedIp = null, guessedGateway = "192.168.7.1"),
         )
         assertEquals(
             listOf("192.168.31.1", "10.0.0.9", "192.168.43.1", "192.168.4.1"),
             HeyCyanHotspotPlan.ipCandidates("192.168.31.1", notifiedIp = "10.0.0.9", guessedGateway = "192.168.31.1"),
+        )
+        assertEquals(
+            listOf("192.168.31.1", "192.168.43.1", "192.168.4.1"),
+            HeyCyanHotspotPlan.ipCandidates("attacker.example/evil", notifiedIp = "8.8.8.8", guessedGateway = "172.32.0.1"),
         )
         assertEquals(
             listOf("192.168.31.1", "192.168.43.1", "192.168.4.1"),

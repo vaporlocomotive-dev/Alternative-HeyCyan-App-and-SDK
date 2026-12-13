@@ -946,6 +946,7 @@ class IosPluginsRuntime(
     }
 
     override fun openLink(url: String) {
+        if (!com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isHttpOrHttpsUrl(url)) return
         val target = NSURL.URLWithString(url) ?: return
         UIApplication.sharedApplication.openURL(target, options = emptyMap<Any?, Any?>(), completionHandler = null)
     }
