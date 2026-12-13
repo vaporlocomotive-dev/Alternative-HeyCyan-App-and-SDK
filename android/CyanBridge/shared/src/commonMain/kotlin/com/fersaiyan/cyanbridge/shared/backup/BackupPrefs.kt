@@ -3,6 +3,7 @@ package com.fersaiyan.cyanbridge.shared.backup
 import com.fersaiyan.cyanbridge.shared.prefs.AgentPrefs
 import com.fersaiyan.cyanbridge.shared.prefs.AllPrefs
 import com.fersaiyan.cyanbridge.shared.prefs.AppPrefs
+import com.fersaiyan.cyanbridge.shared.prefs.AssistantPrefs
 import com.fersaiyan.cyanbridge.shared.prefs.MediaPrefs
 import com.fersaiyan.cyanbridge.shared.prefs.Pref
 import com.fersaiyan.cyanbridge.shared.prefs.PrefFamily
@@ -222,7 +223,7 @@ class BackupPrefsMapper(
         /** Stores the iOS app keeps outside the shared registry that a backup carries (iOS to iOS only). */
         val IOS_ONLY_STORES: Set<String> = setOf("cyanbridge_recordings", "cyanbridge_memory")
 
-        /** Files that describe one phone's installs, hardware, purchases or keys. */
+        /** Files that describe one phone's installs, hardware, purchases, endpoints or transient callback tokens. */
         val PLATFORM_BOUND_FILES: Set<String> = listOf(
             AgentPrefs.LocalModels,
             AgentPrefs.LocalModelSettings,
@@ -236,12 +237,17 @@ class BackupPrefsMapper(
             AppPrefs.MentraSdkDevice,
             AppPrefs.MetaRegistration,
             AppPrefs.MetaPermissionRequests,
+            AppPrefs.RelayServer,
             AppPrefs.VersionCheck,
+            AssistantPrefs.Provider,
+            AssistantPrefs.RemoteOpenAi,
             ProPrefs.Subscription,
             ProPrefs.Server,
             ProPrefs.LegacyCheckout,
             ProPrefs.Donation,
             MediaPrefs.AdaptiveP2pProfiles,
+            MediaPrefs.ExternalImageAutomation,
+            MediaPrefs.TaskerImageProfile,
             MediaPrefs.VideoFontCache,
         ).mapTo(mutableSetOf()) { it.name }
 
