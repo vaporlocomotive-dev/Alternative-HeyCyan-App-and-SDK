@@ -23,6 +23,10 @@ class VisualDiaryTaskerCaptureReceiver : BroadcastReceiver() {
             VisualDiaryService.syncTaskerState(appContext)
             return
         }
+        if (!TaskerBroadcastSenderPolicy.allowRateLimited(ACTION_CAPTURE, MIN_CAPTURE_INTERVAL_MS)) {
+            Log.w(TAG, "Rate-limited Visual Diary capture broadcast")
+            return
+        }
 
         val request = OneTimeWorkRequestBuilder<VisualDiaryCaptureWorker>().build()
         WorkManager.getInstance(appContext).enqueueUniqueWork(
@@ -34,6 +38,7 @@ class VisualDiaryTaskerCaptureReceiver : BroadcastReceiver() {
 
     companion object {
         private const val TAG = "VisualDiaryTaskerRx"
+        private const val MIN_CAPTURE_INTERVAL_MS = 5_000L
         const val ACTION_CAPTURE = "com.fersaiyan.cyanbridge.TASKER_VISUAL_DIARY_CAPTURE"
         private const val UNIQUE_WORK_NAME = "visual_diary_tasker_capture"
     }

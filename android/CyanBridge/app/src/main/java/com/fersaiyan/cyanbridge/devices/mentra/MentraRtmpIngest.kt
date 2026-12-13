@@ -306,9 +306,23 @@ internal class LoopbackTsServer(private val token: String) {
         try {
             socket.soTimeout = 10_000
             socket.tcpNoDelay = true
-            val request = readRequestLine(socket.getInputStream())
-            val target = request.split(' ').getOrNull(1)?.substringBefore('?')
+            val headerBlock = readHeaders(socket.getInputStream())
+            val lines = headerBlock.lineSequence().map { it.trimEnd('\r') }.filter { it.isNotEmpty() }.toList()
+            val request = lines.firstOrNull().orEmpty().trim()
             val out = socket.getOutputStream()
+            val hasForbiddenBrowserHeader = lines.drop(1).any { line ->
+                val name = line.substringBefore(':').trim()
+                name.equals("Origin", ignoreCase = true) || name.startsWith("Sec-Fetch-", ignoreCase = true)
+            }
+            val hostHeader = lines.drop(1).firstOrNull {
+                it.substringBefore(':').trim().equals("Host", ignoreCase = true)
+            }?.substringAfter(':')?.trim()
+            if (hasForbiddenBrowserHeader || (hostHeader != null && !isLoopbackHost(hostHeader, server?.localPort ?: 0))) {
+                out.write("HTTP/1.0 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
+                out.flush()
+                return
+            }
+            val target = request.split(' ').getOrNull(1)?.substringBefore('?')
             if (!request.startsWith("GET ") || target != path) {
                 out.write("HTTP/1.0 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
                 out.flush()
@@ -337,8 +351,8 @@ internal class LoopbackTsServer(private val token: String) {
         }
     }
 
-    /** Reads the request line and drains the headers. */
-    private fun readRequestLine(input: InputStream): String {
+    /** Reads the request line and headers up to [MAX_REQUEST_BYTES]. */
+    private fun readHeaders(input: InputStream): String {
         val header = StringBuilder()
         var previous = -1
         var blankLine = false
@@ -349,7 +363,16 @@ internal class LoopbackTsServer(private val token: String) {
             blankLine = header.endsWith("\r\n\r\n") || (next == '\n'.code && previous == '\n'.code)
             previous = next
         }
-        return header.lineSequence().firstOrNull().orEmpty().trim()
+        return header.toString()
+    }
+
+    private fun isLoopbackHost(rawHost: String, localPort: Int): Boolean {
+        val trimmed = rawHost.trim().lowercase()
+        if (trimmed.isEmpty() || '@' in trimmed || trimmed.count { it == ':' } > 1) return false
+        val host = trimmed.substringBefore(':')
+        val port = if (':' in trimmed) trimmed.substringAfter(':').toIntOrNull() ?: return false else null
+        if (port != null && localPort > 0 && port != localPort) return false
+        return host == "127.0.0.1" || host == "localhost"
     }
 
     fun stop() {

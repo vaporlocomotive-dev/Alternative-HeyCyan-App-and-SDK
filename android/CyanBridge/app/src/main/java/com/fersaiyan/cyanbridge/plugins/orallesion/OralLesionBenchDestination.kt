@@ -275,6 +275,10 @@ internal class AndroidOralLesionPlatform(context: Context) : OralLesionPlatform 
     }
 
     override fun openUrl(url: String) {
+        if (!com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isHttpOrHttpsUrl(url)) {
+            Toast.makeText(appContext, "Blocked unsupported URL", Toast.LENGTH_SHORT).show()
+            return
+        }
         runCatching {
             appContext.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }.onFailure { Toast.makeText(appContext, url, Toast.LENGTH_LONG).show() }
