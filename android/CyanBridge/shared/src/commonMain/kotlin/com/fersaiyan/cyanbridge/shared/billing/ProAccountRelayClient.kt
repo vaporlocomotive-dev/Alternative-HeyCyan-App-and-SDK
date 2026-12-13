@@ -289,8 +289,9 @@ class ProAccountRelayClient(
     /** GET /api/pro/play-offers (short timeout): Play offers and web trials granted to this account. */
     suspend fun fetchCheckoutOffers(): Result<ProCheckoutOffers> = attempt {
         if (credentials.apiToken.isBlank()) return@attempt ProCheckoutOffers()
+        val url = endpoint("/api/pro/play-offers")
         val response = transport.execute(
-            HttpRequest("GET", endpoint("/api/pro/play-offers"), authHeaders(), null, OFFERS_TIMEOUT_MS, OFFERS_TIMEOUT_MS),
+            HttpRequest("GET", url, authHeaders(url), null, OFFERS_TIMEOUT_MS, OFFERS_TIMEOUT_MS),
         )
         if (!response.isSuccessful) ProCheckoutOffers() else parseProCheckoutOffers(response.body)
     }
@@ -311,27 +312,30 @@ class ProAccountRelayClient(
         return "$base$path"
     }
 
-    private fun authHeaders(): Map<String, String> = buildMap {
+    private fun authHeaders(url: String = relayBaseUrl()): Map<String, String> = buildMap {
         put("Accept", "application/json")
         // Android (ProSubscriptionRelayClient.addLanguageHeader): the relay localizes its texts, and catalog v2 lists
         // the cheap models router as cyanbridge/cheap (older apps get openrouter/free).
         languageTag().trim().takeIf { it.isNotEmpty() }?.let { put("Accept-Language", it) }
         put("X-CyanBridge-Catalog", "2")
         val token = credentials.apiToken.trim()
-        if (token.isNotBlank()) put("Authorization", "Bearer $token")
+        if (token.isNotBlank() && com.fersaiyan.cyanbridge.shared.ai.OpenAiCompatible.isCredentialTransportAllowed(url)) {
+            put("Authorization", "Bearer $token")
+        }
     }
 
-    private fun jsonHeaders(): Map<String, String> =
-        authHeaders() + ("Content-Type" to "application/json; charset=utf-8")
+    private fun jsonHeaders(url: String = relayBaseUrl()): Map<String, String> =
+        authHeaders(url) + ("Content-Type" to "application/json; charset=utf-8")
 
-    private suspend fun getJson(path: String): JsonObject = execute(
-        HttpRequest("GET", endpoint(path), authHeaders(), null, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS),
-    )
+    private suspend fun getJson(path: String): JsonObject {
+        val url = endpoint(path)
+        return execute(HttpRequest("GET", url, authHeaders(url), null, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS))
+    }
 
     private suspend fun postJson(path: String, body: JsonObject): JsonObject = postJsonTo(endpoint(path), body)
 
     private suspend fun postJsonTo(url: String, body: JsonObject): JsonObject = execute(
-        HttpRequest("POST", url, jsonHeaders(), body.toString(), CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS),
+        HttpRequest("POST", url, jsonHeaders(url), body.toString(), CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS),
     )
 
     private suspend fun execute(request: HttpRequest): JsonObject {

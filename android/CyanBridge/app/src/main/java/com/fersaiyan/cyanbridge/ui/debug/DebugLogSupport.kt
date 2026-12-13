@@ -384,7 +384,8 @@ object DebugLogSupport {
         check(!com.fersaiyan.cyanbridge.diagnostics.TestLabEnvironment.isTestLab(context)) {
             "Not sent: this is a Firebase Test Lab device"
         }
-        val url = URL("${relayBaseUrl(context, relayBaseUrl)}/logs/submit")
+        val targetBaseUrl = relayBaseUrl(context, relayBaseUrl)
+        val url = URL("$targetBaseUrl/logs/submit")
         val token = ProSubscriptionServerPrefs.getApiToken(context)
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
@@ -392,7 +393,9 @@ object DebugLogSupport {
             readTimeout = 30_000
             doOutput = true
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            if (token.isNotBlank()) setRequestProperty("Authorization", "Bearer $token")
+            if (token.isNotBlank() && RemoteOpenAiPrefs.isCredentialTransportAllowed(targetBaseUrl)) {
+                setRequestProperty("Authorization", "Bearer $token")
+            }
         }
         OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(report.serialized) }
         val code = conn.responseCode

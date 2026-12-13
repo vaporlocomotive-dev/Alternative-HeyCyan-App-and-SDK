@@ -359,4 +359,13 @@ class ProAccountRelayClientTest {
         assertEquals(ProTranscriptionModels.GEMINI, ProTranscriptionModels.forLanguage(ProTranscriptionModels.PARAKEET, "zh-CN"))
         assertEquals(ProTranscriptionModels.GEMINI, ProTranscriptionModels.forLanguage(ProTranscriptionModels.GEMINI, "ja"))
     }
+
+    @Test
+    fun omitsBearerTokenOverPublicCleartextRelayUrl() = runTest {
+        val credentials = MemoryCredentials(apiToken = "relay_secret_123")
+        val transport = FakeTransport { ok("""{"active":false,"provider":"none"}""") }
+        val insecureClient = ProAccountRelayClient(transport, credentials) { "http://public.evil.example" }
+        insecureClient.verifyEntitlement(ProVerifyRequest("", "com.fersaiyan.cyanbridge", "none", "none", "ios"))
+        assertFalse("Authorization" in transport.requests.single().headers)
+    }
 }

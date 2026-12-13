@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.util.Log
+import com.fersaiyan.cyanbridge.localagent.tasker.TaskerBroadcastSenderPolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -19,6 +20,10 @@ import kotlinx.coroutines.launch
 class AutoDiaryTaskerCaptureReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         if (intent?.action != ACTION_CAPTURE) return
+        if (!TaskerBroadcastSenderPolicy.isAllowedSender(this, context)) {
+            Log.w(TAG, "Rejected AutoDiary capture broadcast from untrusted sender")
+            return
+        }
 
         val appContext = context.applicationContext
         if (!AutoDiaryService.isEnabled(appContext)) {

@@ -635,7 +635,9 @@ object ProSubscriptionRelayClient {
 
     private fun addAuthHeader(context: Context, conn: HttpURLConnection) {
         val token = ProSubscriptionServerPrefs.getApiToken(context)
-        if (token.isNotBlank()) {
+        if (token.isNotBlank() &&
+            com.fersaiyan.cyanbridge.shared.ai.OpenAiCompatible.isCredentialTransportAllowed(conn.url.toString())
+        ) {
             conn.setRequestProperty("Authorization", "Bearer $token")
         }
     }

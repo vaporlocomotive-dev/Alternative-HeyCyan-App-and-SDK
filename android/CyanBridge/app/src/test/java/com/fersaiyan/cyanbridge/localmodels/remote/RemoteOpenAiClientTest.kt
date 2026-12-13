@@ -30,6 +30,20 @@ class RemoteOpenAiClientTest {
     fun tailscale_credentials_allow_magic_dns_but_not_lookalike_domains() {
         assertTrue(RemoteOpenAiPrefs.isCredentialTransportAllowed("http://desktop.example-tailnet.ts.net:8080/v1"))
         assertFalse(RemoteOpenAiPrefs.isCredentialTransportAllowed("http://desktop.ts.net.evil.example:8080/v1"))
+        assertFalse(RemoteOpenAiPrefs.isCredentialTransportAllowed("http://10.0.0.1.evil.example:8080/v1"))
+        assertFalse(RemoteOpenAiPrefs.isCredentialTransportAllowed("http://127.0.0.1.evil.example:8080/v1"))
+        assertFalse(RemoteOpenAiPrefs.isCredentialTransportAllowed("http://192.168.1.1.nip.io:8080/v1"))
+        assertFalse(RemoteOpenAiPrefs.isCredentialTransportAllowed("http://localhost:80@evil.example/v1"))
+    }
+
+    @Test
+    fun userinfo_in_base_urls_is_rejected() {
+        try {
+            RemoteOpenAiClient.buildChatCompletionsUrl("https://user:pass@example.com/v1")
+            fail("Expected URL with userinfo to be rejected")
+        } catch (expected: IllegalArgumentException) {
+            assertTrue(expected.message?.contains("user credentials") == true)
+        }
     }
 
     @Test

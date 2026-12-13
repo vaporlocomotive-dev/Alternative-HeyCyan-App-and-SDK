@@ -86,10 +86,18 @@ internal object IosRemoteOpenAiClient {
         if (clean.isEmpty()) return getString(Res.string.i18n_ios_models_remote_url_missing)
         val scheme = clean.substringBefore("://", "").lowercase()
         if (scheme != "http" && scheme != "https") return getString(Res.string.i18n_ios_models_remote_url_scheme)
-        val host = clean.substringAfter("://").substringBefore('/').substringBefore(':')
-        if (host.isBlank()) return getString(Res.string.i18n_ios_models_remote_url_host)
         if ('?' in clean || '#' in clean) return getString(Res.string.i18n_ios_models_remote_url_query)
-        if (apiKey.isNotBlank() && scheme == "http" && !isPrivateHost(host)) {
+        val authority = clean.substringAfter("://", "").substringBefore('/')
+        if (authority.isBlank() || '@' in authority || '\\' in clean || clean.any { it.isWhitespace() }) {
+            return getString(Res.string.i18n_ios_models_remote_url_host)
+        }
+        val host = if (authority.startsWith("[")) {
+            authority.substringAfter('[').substringBefore(']', "")
+        } else {
+            authority.substringBefore(':')
+        }
+        if (host.isBlank()) return getString(Res.string.i18n_ios_models_remote_url_host)
+        if (apiKey.isNotBlank() && !OpenAiCompatible.isCredentialTransportAllowed(clean)) {
             return getString(Res.string.i18n_ios_models_remote_plain_http)
         }
         return null
@@ -129,17 +137,6 @@ internal object IosRemoteOpenAiClient {
 
     private fun authHeaders(apiKey: String): Map<String, String> =
         if (apiKey.isBlank()) emptyMap() else mapOf("Authorization" to "Bearer ${apiKey.trim()}")
-
-    private fun isPrivateHost(host: String): Boolean {
-        val h = host.lowercase()
-        if (h == "localhost" || h.endsWith(".local") || !h.contains('.')) return true
-        val octets = h.split('.').mapNotNull { it.toIntOrNull() }
-        if (octets.size != 4) return false
-        return octets[0] == 10 || octets[0] == 127 ||
-            (octets[0] == 192 && octets[1] == 168) ||
-            (octets[0] == 172 && octets[1] in 16..31) ||
-            (octets[0] == 100 && octets[1] in 64..127)
-    }
 
     private const val TAG = "IosRemoteOpenAi"
 }

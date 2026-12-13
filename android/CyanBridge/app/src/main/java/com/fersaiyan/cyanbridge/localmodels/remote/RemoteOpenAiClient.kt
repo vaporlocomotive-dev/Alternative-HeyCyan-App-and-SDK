@@ -118,6 +118,7 @@ object RemoteOpenAiClient {
             "Remote server base URL must use http:// or https://"
         }
         require(!uri.host.isNullOrBlank()) { "Remote server base URL must include a host" }
+        require(uri.rawUserInfo == null) { "Remote server base URL must not include user credentials" }
         require(uri.rawQuery == null && uri.rawFragment == null) {
             "Remote server base URL must not include a query string or fragment"
         }

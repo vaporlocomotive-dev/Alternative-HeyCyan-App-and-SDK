@@ -189,11 +189,19 @@ class AndroidProAccountPlatform(context: Context) : ProAccountPlatform {
         if (invoiceUrl.isBlank() || statusUrl.isBlank()) {
             throw IllegalStateException("Donation setup did not return checkout links.")
         }
+        if (!com.fersaiyan.cyanbridge.shared.billing.ProCheckoutUrlPolicy.isHttps(invoiceUrl) ||
+            !com.fersaiyan.cyanbridge.shared.billing.ProCheckoutUrlPolicy.isHttps(statusUrl)
+        ) {
+            throw IllegalStateException("Donation setup returned an insecure checkout link.")
+        }
         PendingDonationPrefs.save(context, PendingDonationPrefs.PendingDonation(invoiceUrl, statusUrl, amount))
         return ProDonation(invoiceUrl, statusUrl, amount)
     }
 
     override fun checkDonation(donation: ProDonation): ProDonationStatus {
+        require(com.fersaiyan.cyanbridge.shared.billing.ProCheckoutUrlPolicy.isHttps(donation.statusUrl)) {
+            "Donation status link must use HTTPS."
+        }
         val conn = URL(donation.statusUrl).openConnection() as HttpURLConnection
         conn.requestMethod = "GET"
         conn.connectTimeout = 15000
