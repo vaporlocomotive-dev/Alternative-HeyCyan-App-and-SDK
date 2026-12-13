@@ -1,6 +1,7 @@
 package com.fersaiyan.cyanbridge.devices.eyevue
 
 import android.util.Log
+import com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
@@ -90,6 +91,7 @@ class EyevueMediaSync(
 ) {
     companion object {
         private const val TAG = "EyevueMedia"
+        private const val MAX_MEDIA_FILE_BYTES = 2L * 1024L * 1024L * 1024L
         private val CLIENT = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(120, TimeUnit.SECONDS)
@@ -203,16 +205,25 @@ class EyevueMediaSync(
         item: EyevueMediaItem,
         onProgress: suspend (EyevueMediaItem, Long, Long) -> Unit,
     ): File = withContext(Dispatchers.IO) {
-        val url = mediaUrl(profile, item)
-        val output = File(temporaryDirectory, item.fileName).apply {
-            parentFile?.mkdirs()
-            delete()
+        if (!UrlSecurityPolicy.isSafeFilename(item.fileName)) {
+            throw IOException("Refused unsafe Eyevue filename: ${item.fileName}")
         }
+        val url = mediaUrl(profile, item)
+        val canonicalDir = temporaryDirectory.canonicalFile
+        val output = File(canonicalDir, item.fileName).canonicalFile
+        if (output.parentFile != canonicalDir) {
+            throw IOException("Refused Eyevue output path outside staging directory")
+        }
+        output.parentFile?.mkdirs()
+        output.delete()
         val request = Request.Builder().url(url).get().build()
         CLIENT.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("Eyevue HTTP ${response.code} for $url")
             val body = response.body ?: throw IOException("Eyevue returned an empty body for ${item.fileName}")
             val total = body.contentLength()
+            if (total > MAX_MEDIA_FILE_BYTES) {
+                throw IOException("Eyevue file ${item.fileName} exceeds maximum size ($total bytes)")
+            }
             var copied = 0L
             body.byteStream().use { input ->
                 output.outputStream().buffered(128 * 1024).use { outputStream ->
@@ -221,8 +232,11 @@ class EyevueMediaSync(
                         coroutineContext.ensureActive()
                         val count = input.read(buffer)
                         if (count <= 0) break
-                        outputStream.write(buffer, 0, count)
                         copied += count
+                        if (copied > MAX_MEDIA_FILE_BYTES) {
+                            throw IOException("Eyevue file ${item.fileName} exceeded maximum size")
+                        }
+                        outputStream.write(buffer, 0, count)
                         onProgress(item, copied, total)
                     }
                 }
@@ -258,8 +272,10 @@ class EyevueMediaSync(
         return items.distinctBy { it.remoteName }
     }
 
-    private fun parseXmlManifest(body: String): List<EyevueMediaItem> {
-        val parser = XmlPullParserFactory.newInstance().newPullParser()
+    internal fun parseXmlManifest(body: String): List<EyevueMediaItem> {
+        val factory = XmlPullParserFactory.newInstance()
+        runCatching { factory.setFeature("http://xmlpull.org/v1/doc/features.html#process-docdecl", false) }
+        val parser = factory.newPullParser()
         parser.setInput(body.reader())
         val items = mutableListOf<EyevueMediaItem>()
         var current: MutableMap<String, String>? = null
@@ -295,7 +311,10 @@ class EyevueMediaSync(
 
     private fun mediaItem(remoteName: String, sizeBytes: Long, timecode: Long): EyevueMediaItem? {
         if (remoteName.isBlank()) return null
-        val fileName = File(remoteName).name
+        val segments = remoteName.split('/')
+        if (segments.any { it.isEmpty() || it == "." || it == ".." || ".." in it }) return null
+        val fileName = segments.last()
+        if (!UrlSecurityPolicy.isSafeFilename(fileName)) return null
         val lower = fileName.lowercase()
         val type = when {
             lower.endsWith(".jpg") || lower.endsWith(".jpeg") -> EyevueMediaType.PHOTO

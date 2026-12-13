@@ -1,5 +1,6 @@
 package com.fersaiyan.cyanbridge.media
 
+import com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
@@ -35,8 +36,21 @@ class VendorAlbumDownloader(
         fileName: String,
         onProgress: ((bytesDownloaded: Long, totalBytes: Long) -> Unit)? = null,
     ): DownloadResult = suspendCancellableCoroutine { continuation ->
-        val safeName = File(fileName).name
-        val output = File(destinationDir, safeName)
+        if (!UrlSecurityPolicy.isHttpOrHttpsUrl(url)) {
+            continuation.resume(DownloadResult(errorDetail = "Unsupported download URL scheme"))
+            return@suspendCancellableCoroutine
+        }
+        val safeName = fileName.trim().substringAfterLast('/').substringAfterLast('\\')
+        if (!UrlSecurityPolicy.isSafeFilename(safeName)) {
+            continuation.resume(DownloadResult(errorDetail = "Unsafe media filename"))
+            return@suspendCancellableCoroutine
+        }
+        val canonicalDir = destinationDir.canonicalFile
+        val output = File(canonicalDir, safeName).canonicalFile
+        if (output.parentFile != canonicalDir) {
+            continuation.resume(DownloadResult(errorDetail = "Unsafe media output path"))
+            return@suspendCancellableCoroutine
+        }
         output.delete()
 
         val request = Request.Builder()
@@ -94,6 +108,9 @@ class VendorAlbumDownloader(
 
                     try {
                         val total = body.contentLength()
+                        if (total > MAX_DOWNLOAD_BYTES) {
+                            throw IOException("Media file exceeds maximum size ($total bytes)")
+                        }
                         var downloaded = 0L
                         body.byteStream().use { input ->
                             output.outputStream().buffered(128 * 1024).use { out ->
@@ -101,8 +118,11 @@ class VendorAlbumDownloader(
                                 while (true) {
                                     val read = input.read(buffer)
                                     if (read <= 0) break
-                                    out.write(buffer, 0, read)
                                     downloaded += read
+                                    if (downloaded > MAX_DOWNLOAD_BYTES) {
+                                        throw IOException("Media file exceeded maximum size")
+                                    }
+                                    out.write(buffer, 0, read)
                                     onProgress?.invoke(downloaded, total)
                                 }
                             }
@@ -137,6 +157,7 @@ class VendorAlbumDownloader(
     }
 
     private companion object {
+        const val MAX_DOWNLOAD_BYTES = 2L * 1024L * 1024L * 1024L
         // AndroidNetworking in the vendor app delegates downloads to a normal OkHttp client.
         // Keep this client unbound so routing behavior remains vendor-like.
         val CLIENT = OkHttpClient()

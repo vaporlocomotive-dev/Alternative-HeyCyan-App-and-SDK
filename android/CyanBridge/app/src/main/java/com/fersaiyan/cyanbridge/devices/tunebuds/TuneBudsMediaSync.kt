@@ -7,6 +7,7 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy
 import com.fersaiyan.cyanbridge.ui.hasWifiP2pPermission
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -177,6 +178,7 @@ class TuneBudsMediaSync(
     private val context: Context? = null,
 ) {
     companion object {
+        private const val MAX_MEDIA_FILE_BYTES = 2L * 1024L * 1024L * 1024L
         private val CLIENT = OkHttpClient.Builder()
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(120, TimeUnit.SECONDS)
@@ -349,16 +351,25 @@ class TuneBudsMediaSync(
         item: TuneBudsMediaItem,
         onProgress: suspend (TuneBudsMediaItem, Long, Long) -> Unit,
     ): File = withContext(Dispatchers.IO) {
-        val output = File(temporaryDirectory, item.fileName).apply {
-            parentFile?.mkdirs()
-            delete()
+        if (!UrlSecurityPolicy.isSafeFilename(item.fileName)) {
+            throw IOException("Refused unsafe TuneBuds filename: ${item.fileName}")
         }
+        val canonicalDir = temporaryDirectory.canonicalFile
+        val output = File(canonicalDir, item.fileName).canonicalFile
+        if (output.parentFile != canonicalDir) {
+            throw IOException("Refused TuneBuds output path outside staging directory")
+        }
+        output.parentFile?.mkdirs()
+        output.delete()
         val request = mediaRequest(mediaUrl(baseUrl, item.remoteName))
         try {
             withResponse(request) { response ->
                 if (!response.isSuccessful) throw IOException("TuneBuds HTTP ${response.code} for ${item.fileName}")
                 val body = response.body ?: throw IOException("TuneBuds returned no data for ${item.fileName}")
                 val total = body.contentLength()
+                if (total > MAX_MEDIA_FILE_BYTES) {
+                    throw IOException("TuneBuds file ${item.fileName} exceeds maximum size ($total bytes)")
+                }
                 var copied = 0L
                 body.byteStream().use { input ->
                     output.outputStream().buffered(128 * 1024).use { target ->
@@ -367,8 +378,11 @@ class TuneBudsMediaSync(
                             coroutineContext.ensureActive()
                             val count = input.read(buffer)
                             if (count <= 0) break
-                            target.write(buffer, 0, count)
                             copied += count
+                            if (copied > MAX_MEDIA_FILE_BYTES) {
+                                throw IOException("TuneBuds file ${item.fileName} exceeded maximum size")
+                            }
+                            target.write(buffer, 0, count)
                             onProgress(item, copied, total)
                         }
                     }
@@ -413,8 +427,11 @@ class TuneBudsMediaSync(
 
     private fun mediaItem(value: String): TuneBudsMediaItem? {
         val remote = value.trim().replace('\\', '/').trimStart('/')
-        if (remote.isBlank() || remote.contains("../")) return null
-        var fileName = File(remote).name
+        if (remote.isBlank()) return null
+        val segments = remote.split('/')
+        if (segments.any { it.isEmpty() || it == "." || it == ".." || ".." in it }) return null
+        var fileName = segments.last()
+        if (!UrlSecurityPolicy.isSafeFilename(fileName)) return null
         val lower = fileName.lowercase()
         val type = when {
             lower.endsWith(".jpg") || lower.endsWith(".jpeg") -> TuneBudsMediaType.PHOTO

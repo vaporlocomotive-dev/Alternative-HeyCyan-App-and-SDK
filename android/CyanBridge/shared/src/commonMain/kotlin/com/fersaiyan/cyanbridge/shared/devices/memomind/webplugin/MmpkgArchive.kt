@@ -84,6 +84,7 @@ internal object MmpkgZip {
             if (!name.encodeToByteArray().contentEquals(rawName)) fail("A file name is not valid UTF-8")
             if (flags and 0x0001 != 0) fail("Encrypted files are not supported")
             if (compressedSize == 0xFFFFFFFFL || size == 0xFFFFFFFFL || localOffset == 0xFFFFFFFFL) fail("ZIP64 is not supported")
+            if (compressedSize > archive.size.toLong() || localOffset >= directoryOffset) fail("Corrupt entry $name")
             val unixType = if (madeBy shr 8 == UNIX_HOST) ((externalAttributes shr 16).toInt() and UNIX_TYPE_MASK) else 0
             val isDirectory = name.endsWith("/")
             if (isDirectory) {

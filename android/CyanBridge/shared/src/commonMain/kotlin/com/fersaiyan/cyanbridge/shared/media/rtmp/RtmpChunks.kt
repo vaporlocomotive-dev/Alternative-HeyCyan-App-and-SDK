@@ -30,7 +30,10 @@ class RtmpMessage(
  * split; [feed] keeps an incomplete chunk until the rest arrives. Set-chunk-size and abort
  * messages are applied here (and still returned) because they change how the next chunk parses.
  */
-class RtmpChunkDecoder(private val maxMessageBytes: Int = DEFAULT_MAX_MESSAGE_BYTES) {
+class RtmpChunkDecoder(
+    private val maxMessageBytes: Int = DEFAULT_MAX_MESSAGE_BYTES,
+    private val maxChunkStreams: Int = DEFAULT_MAX_CHUNK_STREAMS,
+) {
     private class StreamState {
         var timestamp = 0L
         var timestampField = 0L
@@ -47,6 +50,7 @@ class RtmpChunkDecoder(private val maxMessageBytes: Int = DEFAULT_MAX_MESSAGE_BY
         private set
 
     private val streams = HashMap<Int, StreamState>()
+    private var inFlightPayloadBytes = 0L
     private var pending = ByteArray(0)
     private var pendingStart = 0
     private var pendingEnd = 0
@@ -67,13 +71,24 @@ class RtmpChunkDecoder(private val maxMessageBytes: Int = DEFAULT_MAX_MESSAGE_BY
     }
 
     private fun append(data: ByteArray, offset: Int, length: Int) {
-        if (pendingStart > 0 && pendingEnd + length > pending.size) {
+        if (length < 0 || offset < 0 || offset.toLong() + length.toLong() > data.size.toLong()) {
+            throw RtmpProtocolException("Invalid RTMP feed slice")
+        }
+        val activePending = pendingEnd - pendingStart
+        val maxPending = maxMessageBytes.toLong() + PENDING_OVERHEAD_BYTES
+        if (activePending.toLong() + length.toLong() > maxPending) {
+            throw RtmpProtocolException("RTMP pending buffer exceeds limit")
+        }
+        if (pendingStart > 0 && pendingEnd.toLong() + length.toLong() > pending.size.toLong()) {
             pending.copyInto(pending, 0, pendingStart, pendingEnd)
             pendingEnd -= pendingStart
             pendingStart = 0
         }
-        if (pendingEnd + length > pending.size) {
-            pending = pending.copyOf(maxOf(pending.size * 2, pendingEnd + length, 4096))
+        val needed = pendingEnd + length
+        if (needed > pending.size) {
+            val doubled = (pending.size.toLong() * 2L).coerceAtMost(maxPending).toInt()
+            val newSize = maxOf(doubled, needed, 4096).coerceAtMost(maxPending.toInt())
+            pending = pending.copyOf(newSize)
         }
         data.copyInto(pending, pendingEnd, offset, offset + length)
         pendingEnd += length
@@ -111,7 +126,12 @@ class RtmpChunkDecoder(private val maxMessageBytes: Int = DEFAULT_MAX_MESSAGE_BY
             else -> 0
         }
         if (available < position + headerLength) return 0
-        val state = streams.getOrPut(chunkStreamId) { StreamState() }
+        val state = streams[chunkStreamId] ?: run {
+            if (streams.size >= maxChunkStreams) {
+                throw RtmpProtocolException("Too many concurrent RTMP chunk streams (limit $maxChunkStreams)")
+            }
+            StreamState().also { streams[chunkStreamId] = it }
+        }
         if (format != 0 && !state.hasHeader) {
             throw RtmpProtocolException("Chunk stream $chunkStreamId continues a message it never started")
         }
@@ -145,11 +165,16 @@ class RtmpChunkDecoder(private val maxMessageBytes: Int = DEFAULT_MAX_MESSAGE_BY
 
         // The chunk is complete: commit its header to the chunk stream.
         if (startsMessage) {
+            val maxTotalInFlight = maxMessageBytes.toLong() * 2L
+            if (inFlightPayloadBytes + length.toLong() > maxTotalInFlight) {
+                throw RtmpProtocolException("Total in-flight RTMP payload bytes exceed limit")
+            }
             state.timestamp = if (format == 0) timestampValue else state.timestamp + timestampValue
             state.length = length
             state.typeId = typeId
             state.streamId = streamId
             state.payload = ByteArray(length)
+            inFlightPayloadBytes += length.toLong()
             state.received = 0
         }
         state.timestampField = timestampField
@@ -159,6 +184,7 @@ class RtmpChunkDecoder(private val maxMessageBytes: Int = DEFAULT_MAX_MESSAGE_BY
         state.received += bodyLength
         position += bodyLength
         if (state.received >= state.length) {
+            inFlightPayloadBytes = (inFlightPayloadBytes - payload.size.toLong()).coerceAtLeast(0L)
             state.payload = null
             state.received = 0
             val message = RtmpMessage(state.typeId, state.streamId, state.timestamp, payload)
@@ -179,6 +205,7 @@ class RtmpChunkDecoder(private val maxMessageBytes: Int = DEFAULT_MAX_MESSAGE_BY
             RtmpMessage.ABORT -> {
                 if (message.payload.size >= 4) {
                     streams[message.payload.u32At(0).toInt()]?.let {
+                        inFlightPayloadBytes = (inFlightPayloadBytes - (it.payload?.size?.toLong() ?: 0L)).coerceAtLeast(0L)
                         it.payload = null
                         it.received = 0
                     }
@@ -191,6 +218,8 @@ class RtmpChunkDecoder(private val maxMessageBytes: Int = DEFAULT_MAX_MESSAGE_BY
         const val DEFAULT_CHUNK_SIZE = 128
         const val MAX_CHUNK_SIZE = 0xFF_FFFF
         const val DEFAULT_MAX_MESSAGE_BYTES = 8 * 1024 * 1024
+        const val DEFAULT_MAX_CHUNK_STREAMS = 64
+        private const val PENDING_OVERHEAD_BYTES = 64L * 1024L
         internal const val EXTENDED_TIMESTAMP = 0xFF_FFFFL
     }
 }
