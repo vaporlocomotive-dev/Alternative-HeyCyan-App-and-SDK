@@ -24,6 +24,7 @@ object WalkingAidModelInstaller {
     private val client = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(5, TimeUnit.MINUTES)
+        .followSslRedirects(false)
         .build()
 
     fun installedFile(context: Context, entry: WalkingAidModelCatalogEntry): File =
@@ -40,6 +41,9 @@ object WalkingAidModelInstaller {
         // Models listed in the HF manifest: pick the newest files for this phone now, all pinned to one commit.
         val plan = builtInRelease(entry.id)?.let { WalkingAidRemoteModels.plan(context, entry.id, it) }
         val sourceUrl = plan?.release?.fallbackUrl ?: entry.sourceUrl
+        require(com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isHttpsUrl(sourceUrl)) {
+            "Walking Aid model download URL must use HTTPS"
+        }
         val expectedBytes = plan?.release?.fallback?.bytes ?: entry.sizeBytes
         val expectedSha256 = plan?.release?.fallback?.sha256 ?: entry.sha256
         val target = installedFile(context, entry)

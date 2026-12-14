@@ -7,6 +7,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.fersaiyan.cyanbridge.MainActivity
 import com.fersaiyan.cyanbridge.agent.ProSubscriptionActivity
 import com.fersaiyan.cyanbridge.agent.ProSubscriptionDestination
+import com.fersaiyan.cyanbridge.ai.router.UrlConnectionHttpTransport
 import com.fersaiyan.cyanbridge.ai.search.WebSearchEngine
 import com.fersaiyan.cyanbridge.ai.search.WebSearchUrlPolicy
 import com.fersaiyan.cyanbridge.devices.eyevue.EyevueManager
@@ -15,15 +16,23 @@ import com.fersaiyan.cyanbridge.devices.eyevue.EyevueWifiTransport
 import com.fersaiyan.cyanbridge.devices.tunebuds.TuneBudsLocalHotspot
 import com.fersaiyan.cyanbridge.devices.tunebuds.TuneBudsManager
 import com.fersaiyan.cyanbridge.devices.tunebuds.TuneBudsMediaSync
+import com.fersaiyan.cyanbridge.glasses.offlineauth.server.HeyCyanServerAuthClient
+import com.fersaiyan.cyanbridge.glasses.offlineauth.server.HeyCyanServerAuthConfig
 import com.fersaiyan.cyanbridge.localagent.memory.LocalAgentMemoryStore
 import com.fersaiyan.cyanbridge.media.VendorAlbumDownloader
 import com.fersaiyan.cyanbridge.media.sync.HeyCyanHotspotSync
 import com.fersaiyan.cyanbridge.plugins.mentra.MiniappHttpSecurityPolicy
+import com.fersaiyan.cyanbridge.shared.platform.HttpRequest
+import com.fersaiyan.cyanbridge.shared.platform.PlatformHttpClient
+import com.fersaiyan.cyanbridge.ui.VersionUpdateChecker
 import com.fersaiyan.cyanbridge.ui.debug.DebugLogSupport
 import com.fersaiyan.cyanbridge.ui.main.TaskerCommandPolicy
 import com.fersaiyan.cyanbridge.ui.nav.AppRoute
 import java.io.File
 import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -249,6 +258,165 @@ class AndroidSecurityHardeningTest {
                 val sql = match.groupValues[1]
                 assertFalse("SQL string interpolation found in ${file.name}: $sql", '$' in sql)
             }
+        }
+    }
+
+    @Test
+    fun httpTransportsDoNotFollowRedirectsOrLeakCredentialsAcrossHosts() = runBlocking {
+        val targetHit = AtomicBoolean(false)
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { targetServer ->
+            ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { redirector ->
+                targetServer.soTimeout = 3_000
+                redirector.soTimeout = 3_000
+                val targetUrl = "http://127.0.0.1:${targetServer.localPort}/steal"
+                val redirectUrl = "http://127.0.0.1:${redirector.localPort}/api"
+
+                val targetThread = thread(start = true) {
+                    runCatching {
+                        targetServer.accept().use { sock ->
+                            targetHit.set(true)
+                            sock.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".toByteArray())
+                        }
+                    }
+                }
+                val redirectThread = thread(start = true) {
+                    repeat(2) {
+                        runCatching {
+                            redirector.accept().use { sock ->
+                                val reader = sock.getInputStream().bufferedReader()
+                                while (true) {
+                                    val line = reader.readLine() ?: break
+                                    if (line.isEmpty()) break
+                                }
+                                val resp = "HTTP/1.1 302 Found\r\nLocation: $targetUrl\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                sock.getOutputStream().write(resp.toByteArray())
+                                sock.getOutputStream().flush()
+                            }
+                        }
+                    }
+                }
+
+                val okResp = UrlConnectionHttpTransport.execute(
+                    HttpRequest(
+                        method = "GET",
+                        url = redirectUrl,
+                        headers = mapOf(
+                            "Authorization" to "Bearer top-secret",
+                            "X-Relay-Ticket" to "secret-ticket",
+                            "Cookie" to "session=secret",
+                        ),
+                        connectTimeoutMs = 2_000,
+                        readTimeoutMs = 2_000,
+                    ),
+                )
+                assertEquals(302, okResp.statusCode)
+
+                val platformResp = PlatformHttpClient().get(
+                    redirectUrl,
+                    headers = mapOf(
+                        "Authorization" to "Bearer top-secret",
+                        "X-API-Key" to "secret-key",
+                    ),
+                )
+                assertEquals(302, platformResp.statusCode)
+
+                redirectThread.join(2_000)
+                targetServer.close()
+                targetThread.join(1_000)
+                assertFalse("Redirect target must never be contacted with credentials", targetHit.get())
+            }
+        }
+    }
+
+    @Test
+    fun heyCyanServerAuthClientRefusesPublicCleartextAndBlocksRedirects() = runBlocking {
+        val insecure = HeyCyanServerAuthClient(
+            HeyCyanServerAuthConfig(
+                baseUrl = "http://public.evil.example/api/",
+                appId = "CyanBridge",
+                accountToken = "secret-account-token",
+            ),
+        )
+        val insecureResult = runCatching { insecure.fetchTicket("D49E3F257A01", ByteArray(16)) }
+        assertTrue(insecureResult.isFailure)
+        assertTrue(insecureResult.exceptionOrNull() is IllegalArgumentException)
+
+        val targetHit = AtomicBoolean(false)
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { targetServer ->
+            ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { redirector ->
+                targetServer.soTimeout = 2_000
+                redirector.soTimeout = 2_000
+                val targetUrl = "http://127.0.0.1:${targetServer.localPort}/steal"
+                val targetThread = thread(start = true) {
+                    runCatching {
+                        targetServer.accept().use {
+                            targetHit.set(true)
+                        }
+                    }
+                }
+                val redirectThread = thread(start = true) {
+                    runCatching {
+                        redirector.accept().use { sock ->
+                            val reader = sock.getInputStream().bufferedReader()
+                            while (true) {
+                                val line = reader.readLine() ?: break
+                                if (line.isEmpty()) break
+                            }
+                            val resp = "HTTP/1.1 307 Temporary Redirect\r\nLocation: $targetUrl\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            sock.getOutputStream().write(resp.toByteArray())
+                            sock.getOutputStream().flush()
+                        }
+                    }
+                }
+                val client = HeyCyanServerAuthClient(
+                    HeyCyanServerAuthConfig(
+                        baseUrl = "http://127.0.0.1:${redirector.localPort}/",
+                        appId = "CyanBridge",
+                        accountToken = "secret-account-token",
+                    ),
+                )
+                val redirectResult = runCatching { client.fetchTicket("D49E3F257A01", ByteArray(16)) }
+                assertTrue(redirectResult.isFailure)
+                redirectThread.join(2_000)
+                targetServer.close()
+                targetThread.join(1_000)
+                assertFalse("HeyCyanServerAuthClient must not follow redirects with custom token header", targetHit.get())
+            }
+        }
+    }
+
+    @Test
+    fun versionUpdateCheckerOnlyAcceptsHttpsExternalLinks() {
+        assertEquals(
+            "https://github.com/FerSaiyan/Alternative-HeyCyan-App-and-SDK/releases",
+            VersionUpdateChecker.safeExternalUpdateUrl("https://github.com/FerSaiyan/Alternative-HeyCyan-App-and-SDK/releases"),
+        )
+        for (bad in listOf(
+            "http://github.com/FerSaiyan/Alternative-HeyCyan-App-and-SDK/releases",
+            "intent://evil/#Intent;end",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "https://user:pass@github.com/releases",
+        )) {
+            assertEquals("Expected '$bad' to be rejected", "", VersionUpdateChecker.safeExternalUpdateUrl(bad))
+        }
+    }
+
+    @Test
+    fun androidManifestExplicitlyDeclaresExportedAndNoMutablePendingIntentsExist() {
+        val manifest = File("src/main/AndroidManifest.xml").readText()
+        val componentTag = Regex("""<(activity|activity-alias|service|receiver|provider)\b[^>]*>""")
+        componentTag.findAll(manifest).forEach { match ->
+            val tag = match.value
+            if ("tools:node=\"merge\"" in tag) return@forEach
+            assertTrue("Component missing explicit android:exported: $tag", "android:exported=" in tag)
+        }
+
+        val mainSrc = File("src/main/java")
+        val kotlinFiles = mainSrc.walkTopDown().filter { it.isFile && (it.extension == "kt" || it.extension == "java") }.toList()
+        for (file in kotlinFiles) {
+            val content = file.readText()
+            assertFalse("FLAG_MUTABLE must not be used in ${file.name}", "FLAG_MUTABLE" in content)
         }
     }
 }

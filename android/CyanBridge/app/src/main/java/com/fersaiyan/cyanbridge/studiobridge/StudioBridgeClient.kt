@@ -49,6 +49,8 @@ object StudioBridgeClient {
         .readTimeout(0, TimeUnit.MILLISECONDS)   // no read timeout for WS
         .connectTimeout(10, TimeUnit.SECONDS)
         .pingInterval(0, TimeUnit.MILLISECONDS)   // we handle heartbeats ourselves
+        .followRedirects(false)
+        .followSslRedirects(false)
         .build()
 
     /**

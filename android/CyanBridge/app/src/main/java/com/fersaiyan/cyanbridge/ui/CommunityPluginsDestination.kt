@@ -424,6 +424,9 @@ class CommunityPluginsDestination : NavScreen() {
             connection.readTimeout = 30_000
             connection.instanceFollowRedirects = true
             if (connection.responseCode !in 200..299) error("HTTP ${connection.responseCode}")
+            check(connection.url.protocol.equals("https", ignoreCase = true)) {
+                "Tasker project download downgraded from HTTPS"
+            }
             readBoundedUtf8(connection.inputStream, MAX_TASKER_PROJECT_BYTES)
         } finally {
             connection.disconnect()
@@ -472,6 +475,9 @@ class CommunityPluginsDestination : NavScreen() {
                     connection.connectTimeout = 10_000
                     connection.readTimeout = 30_000
                     if (connection.responseCode !in 200..299) error("HTTP ${connection.responseCode}")
+                    check(connection.url.protocol.equals("https", ignoreCase = true)) {
+                        "Tasker project download downgraded from HTTPS"
+                    }
                     val xml = readBoundedUtf8(connection.inputStream, MAX_TASKER_PROJECT_BYTES)
                     requireValidTaskerProject(xml)
                     appContext.contentResolver.openOutputStream(destination)?.use { output ->
@@ -648,10 +654,14 @@ private class AndroidCommunityPluginsPlatform(private val context: Context) : Co
         }
 
     override suspend fun fetchCommunityPlugins(): List<CommunityPluginCardData> = withContext(Dispatchers.IO) {
-        val relayUrl = AiProviderPrefs.getRelayBaseUrl(context).trimEnd('/')
+        val relayUrl = AiProviderPrefs.getRelayBaseUrl(context).trim().trimEnd('/')
+        require(com.fersaiyan.cyanbridge.shared.ai.OpenAiCompatible.isCredentialTransportAllowed(relayUrl)) {
+            "Community plugin catalog requires a secure relay URL"
+        }
         val connection = java.net.URL("$relayUrl/plugins").openConnection()
             as java.net.HttpURLConnection
         try {
+            connection.instanceFollowRedirects = false
             connection.requestMethod = "GET"
             connection.connectTimeout = 5_000
             connection.readTimeout = 5_000

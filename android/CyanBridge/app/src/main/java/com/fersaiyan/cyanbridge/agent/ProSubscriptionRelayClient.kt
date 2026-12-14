@@ -261,9 +261,13 @@ object ProSubscriptionRelayClient {
             runCatching {
                 requestGetJson(context, endpoint(context, "/auth/me"))
             }.getOrElse {
+                val registerUrl = endpoint(context, "/auth/register")
+                require(com.fersaiyan.cyanbridge.shared.ai.OpenAiCompatible.isCredentialTransportAllowed(registerUrl)) {
+                    "Refusing to send account token over public cleartext HTTP"
+                }
                 requestPostJson(
                     context,
-                    endpoint(context, "/auth/register"),
+                    registerUrl,
                     JSONObject().put("api_token", existingToken)
                 )
             }
@@ -389,7 +393,11 @@ object ProSubscriptionRelayClient {
         val payload = JSONObject()
             .put("api_token", serverToken)
 
-        val json = requestPostJson(context, endpoint(context, "/web-subscribe/cancel"), payload)
+        val cancelUrl = endpoint(context, "/web-subscribe/cancel")
+        require(com.fersaiyan.cyanbridge.shared.ai.OpenAiCompatible.isCredentialTransportAllowed(cancelUrl)) {
+            "Refusing to send account token over public cleartext HTTP"
+        }
+        val json = requestPostJson(context, cancelUrl, payload)
         CancelResult(
             active = json.optBoolean("active", false),
             plan = json.optString("plan").trim().ifBlank { "none" },
@@ -583,17 +591,23 @@ object ProSubscriptionRelayClient {
     private fun requestGetJson(context: Context, url: String): JSONObject {
         // The relay must stay reachable while a glasses link binds the process to Wi-Fi Direct.
         val conn = (com.fersaiyan.cyanbridge.network.InternetRoute.openConnection(context, URL(url)) as HttpURLConnection)
-        conn.requestMethod = "GET"
-        conn.connectTimeout = CONNECT_TIMEOUT_MS
-        conn.readTimeout = READ_TIMEOUT_MS
-        conn.setRequestProperty("Accept", "application/json")
-        addAuthHeader(context, conn)
-        addLanguageHeader(context, conn)
+        val code: Int
+        val body: String
+        try {
+            conn.instanceFollowRedirects = false
+            conn.requestMethod = "GET"
+            conn.connectTimeout = CONNECT_TIMEOUT_MS
+            conn.readTimeout = READ_TIMEOUT_MS
+            conn.setRequestProperty("Accept", "application/json")
+            addAuthHeader(context, conn)
+            addLanguageHeader(context, conn)
 
-        val code = conn.responseCode
-        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-        val body = BufferedReader(InputStreamReader(stream ?: conn.inputStream)).use { it.readText() }
-        conn.disconnect()
+            code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            body = BufferedReader(InputStreamReader(stream ?: conn.inputStream)).use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
 
         if (code !in 200..299) {
             throw IllegalStateException("HTTP $code: $body")
@@ -604,19 +618,25 @@ object ProSubscriptionRelayClient {
     private fun requestPostJson(context: Context, url: String, body: JSONObject): JSONObject {
         // The relay must stay reachable while a glasses link binds the process to Wi-Fi Direct.
         val conn = (com.fersaiyan.cyanbridge.network.InternetRoute.openConnection(context, URL(url)) as HttpURLConnection)
-        conn.requestMethod = "POST"
-        conn.connectTimeout = CONNECT_TIMEOUT_MS
-        conn.readTimeout = READ_TIMEOUT_MS
-        conn.doOutput = true
-        conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-        conn.setRequestProperty("Accept", "application/json")
-        addAuthHeader(context, conn)
-        OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body.toString()) }
+        val code: Int
+        val response: String
+        try {
+            conn.instanceFollowRedirects = false
+            conn.requestMethod = "POST"
+            conn.connectTimeout = CONNECT_TIMEOUT_MS
+            conn.readTimeout = READ_TIMEOUT_MS
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            conn.setRequestProperty("Accept", "application/json")
+            addAuthHeader(context, conn)
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body.toString()) }
 
-        val code = conn.responseCode
-        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-        val response = BufferedReader(InputStreamReader(stream ?: conn.inputStream)).use { it.readText() }
-        conn.disconnect()
+            code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            response = BufferedReader(InputStreamReader(stream ?: conn.inputStream)).use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
 
         if (code !in 200..299) {
             throw IllegalStateException("HTTP $code: $response")

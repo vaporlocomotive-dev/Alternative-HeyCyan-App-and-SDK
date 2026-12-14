@@ -199,7 +199,13 @@ final class ModelDownloadSession: NSObject, ModelDownloadBridge, URLSessionDownl
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         guard let modelId = downloadTask.taskDescription, let record = locked({ records[modelId] }) else { return }
-        let status = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 0
+        let httpResponse = downloadTask.response as? HTTPURLResponse
+        let status = httpResponse?.statusCode ?? 0
+        // Refuse any response that downgraded away from HTTPS (for example via a redirect to a local HTTP endpoint).
+        guard httpResponse?.url?.scheme?.lowercased() == "https" else {
+            downloadLog("refused non-HTTPS final response for \(modelId)")
+            return
+        }
         // An error page (401, 404...) is not a model: drop it; didCompleteWithError reports the status.
         guard (200...299).contains(status) else { return }
         let resolvedPath = Self.resolve(record.part)

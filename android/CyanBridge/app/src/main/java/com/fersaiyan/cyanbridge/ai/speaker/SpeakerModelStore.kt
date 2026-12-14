@@ -33,6 +33,7 @@ object SpeakerModelStore {
         OkHttpClient.Builder()
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(2, TimeUnit.MINUTES)
+            .followSslRedirects(false)
             .build()
     }
 
@@ -87,6 +88,9 @@ object SpeakerModelStore {
         spec.frontEnd?.let { download(context, it) }
         if (fileInstalled(context, spec)) return installedFile(context, spec)
         val url = checkNotNull(spec.sourceUrl) { "${spec.id} is not hosted yet" }
+        require(com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isHttpsUrl(url)) {
+            "Speaker model URL must use HTTPS"
+        }
         return downloadTo(installedFile(context, spec), spec, url, client, onProgress)
             .also { Log.i(TAG, "Downloaded ${spec.id} bytes=${it.length()}") }
     }
@@ -99,6 +103,9 @@ object SpeakerModelStore {
         client: OkHttpClient,
         onProgress: (Float) -> Unit,
     ): File = withContext(Dispatchers.IO) {
+        require(com.fersaiyan.cyanbridge.shared.ai.OpenAiCompatible.isCredentialTransportAllowed(url)) {
+            "Refusing speaker model download over public cleartext HTTP"
+        }
         target.parentFile?.mkdirs()
         val partial = File(target.parentFile, "${target.name}.part")
         try {

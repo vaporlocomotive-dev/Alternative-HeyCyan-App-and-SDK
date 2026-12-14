@@ -121,10 +121,13 @@ class IosLiteRtModelInstaller(private val directory: String = defaultDirectory()
 
     override suspend fun install(file: LiteRtModelFile): String {
         installedPath(file)?.let { return it }
+        require(com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isHttpsUrl(file.url)) {
+            "Refusing non-HTTPS LiteRT model URL"
+        }
         val destination = pathOf(file)
         val url = NSURL.URLWithString(file.url) ?: error("bad URL ${file.url}")
         return suspendCancellableCoroutine { continuation ->
-            val task = NSURLSession.sharedSession.downloadTaskWithURL(url) { location, response, error ->
+            val task = com.fersaiyan.cyanbridge.shared.platform.HttpsCdnDownloadSession.session.downloadTaskWithURL(url) { location, response, error ->
                 // The temporary file disappears when this handler returns: verify and move it here.
                 val result = runCatching {
                     if (error != null) error("download of ${file.path} failed: ${error.localizedDescription}")

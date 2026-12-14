@@ -1,6 +1,9 @@
 package com.fersaiyan.cyanbridge.shared.platform
 
+import com.fersaiyan.cyanbridge.shared.ai.OpenAiCompatible
+import com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy
 import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.ObjCSignatureOverride
 import kotlinx.cinterop.readBytes
 import kotlinx.coroutines.suspendCancellableCoroutine
 import platform.Foundation.NSData
@@ -9,7 +12,11 @@ import platform.Foundation.NSFileManager
 import platform.Foundation.NSMutableURLRequest
 import platform.Foundation.NSString
 import platform.Foundation.NSURL
+import platform.Foundation.NSURLRequest
 import platform.Foundation.NSURLSession
+import platform.Foundation.NSURLSessionConfiguration
+import platform.Foundation.NSURLSessionTask
+import platform.Foundation.NSURLSessionTaskDelegateProtocol
 import platform.Foundation.NSUTF8StringEncoding
 import platform.Foundation.HTTPBody
 import platform.Foundation.HTTPMethod
@@ -17,6 +24,7 @@ import platform.Foundation.allHTTPHeaderFields
 import platform.Foundation.dataTaskWithRequest
 import platform.Foundation.dataUsingEncoding
 import platform.Foundation.setValue
+import platform.darwin.NSObject
 
 @OptIn(ExperimentalForeignApi::class)
 actual class PlatformHttpClient actual constructor() {
@@ -24,7 +32,7 @@ actual class PlatformHttpClient actual constructor() {
     actual suspend fun get(url: String, headers: Map<String, String>): HttpResponse {
         val request = NSMutableURLRequest(NSURL(string = url))
         request.HTTPMethod = "GET"
-        headers.forEach { (k, v) -> request.setValue(v, forHTTPHeaderField = k) }
+        safeHeaders(url, headers).forEach { (k, v) -> request.setValue(v, forHTTPHeaderField = k) }
         return executeRequest(request)
     }
 
@@ -32,8 +40,9 @@ actual class PlatformHttpClient actual constructor() {
         val request = NSMutableURLRequest(NSURL(string = url))
         request.HTTPMethod = "POST"
         request.HTTPBody = (body as NSString).dataUsingEncoding(NSUTF8StringEncoding)
-        headers.forEach { (k, v) -> request.setValue(v, forHTTPHeaderField = k) }
-        if (!headers.containsKey("Content-Type")) {
+        val filtered = safeHeaders(url, headers)
+        filtered.forEach { (k, v) -> request.setValue(v, forHTTPHeaderField = k) }
+        if (filtered.keys.none { it.equals("Content-Type", ignoreCase = true) }) {
             request.setValue("application/json; charset=UTF-8", forHTTPHeaderField = "Content-Type")
         }
         return executeRequest(request)
@@ -49,7 +58,7 @@ actual class PlatformHttpClient actual constructor() {
         val request = NSMutableURLRequest(NSURL(string = url))
         request.HTTPMethod = "POST"
         request.setValue("multipart/form-data; boundary=$boundary", forHTTPHeaderField = "Content-Type")
-        headers.forEach { (k, v) -> request.setValue(v, forHTTPHeaderField = k) }
+        safeHeaders(url, headers).forEach { (k, v) -> request.setValue(v, forHTTPHeaderField = k) }
 
         val chunks = mutableListOf<ByteArray>()
         fun appendText(value: String) {
@@ -87,7 +96,7 @@ actual class PlatformHttpClient actual constructor() {
     ): HttpResponse {
         val request = NSMutableURLRequest(NSURL(string = url))
         request.HTTPMethod = "GET"
-        headers.forEach { (k, v) -> request.setValue(v, forHTTPHeaderField = k) }
+        safeHeaders(url, headers).forEach { (k, v) -> request.setValue(v, forHTTPHeaderField = k) }
         val response = executeRequest(request)
         val downloadedFileSize = if (response.isSuccessful) response.bodyBytes?.let { bytes ->
             val fileManager = NSFileManager.defaultManager
@@ -111,8 +120,7 @@ actual class PlatformHttpClient actual constructor() {
     actual fun close() {}
 
     private suspend fun executeRequest(request: NSMutableURLRequest): HttpResponse = suspendCancellableCoroutine { cont ->
-        val session = NSURLSession.sharedSession()
-        val task = session.dataTaskWithRequest(request) { data, response, error ->
+        val task = noRedirectSession.dataTaskWithRequest(request) { data, response, error ->
             if (error != null) {
                 cont.resumeWith(Result.failure(Exception(error.localizedDescription)))
                 return@dataTaskWithRequest
@@ -138,11 +146,90 @@ actual class PlatformHttpClient actual constructor() {
         cont.invokeOnCancellation { task.cancel() }
         task.resume()
     }
+
+    private fun safeHeaders(url: String, headers: Map<String, String>): Map<String, String> =
+        if (OpenAiCompatible.isCredentialTransportAllowed(url)) headers else UrlSecurityPolicy.stripSensitiveHeaders(headers)
+
+    private companion object {
+        private val noRedirectDelegate = NoRedirectSessionDelegate()
+        private val noRedirectSession: NSURLSession by lazy {
+            NSURLSession.sessionWithConfiguration(
+                NSURLSessionConfiguration.defaultSessionConfiguration,
+                delegate = noRedirectDelegate,
+                delegateQueue = null,
+            )
+        }
+    }
+}
+
+/** Refuses automatic HTTP redirects so credentials, tokens, and cookies never cross origins or downgrade to HTTP. */
+@OptIn(ExperimentalForeignApi::class)
+internal class NoRedirectSessionDelegate : NSObject(), NSURLSessionTaskDelegateProtocol {
+    @ObjCSignatureOverride
+    override fun URLSession(
+        session: NSURLSession,
+        task: NSURLSessionTask,
+        willPerformHTTPRedirection: NSHTTPURLResponse,
+        newRequest: NSURLRequest,
+        completionHandler: (NSURLRequest?) -> Unit,
+    ) {
+        completionHandler(null)
+    }
+}
+
+/**
+ * Shared iOS NSURLSession for CDN file downloads (e.g. Hugging Face / GitHub releases) that legitimately redirect
+ * across HTTPS origins: blocks any HTTPS -> HTTP downgrade and strips sensitive headers on cross-origin hops.
+ */
+@OptIn(ExperimentalForeignApi::class)
+internal object HttpsCdnDownloadSession {
+    private val delegate = HttpsCdnRedirectDelegate()
+
+    val session: NSURLSession by lazy {
+        NSURLSession.sessionWithConfiguration(
+            NSURLSessionConfiguration.defaultSessionConfiguration,
+            delegate = delegate,
+            delegateQueue = null,
+        )
+    }
+
+    internal class HttpsCdnRedirectDelegate : NSObject(), NSURLSessionTaskDelegateProtocol {
+        @ObjCSignatureOverride
+        override fun URLSession(
+            session: NSURLSession,
+            task: NSURLSessionTask,
+            willPerformHTTPRedirection: NSHTTPURLResponse,
+            newRequest: NSURLRequest,
+            completionHandler: (NSURLRequest?) -> Unit,
+        ) {
+            val fromUrl = willPerformHTTPRedirection.URL?.absoluteString
+            val toUrl = newRequest.URL?.absoluteString
+            if (!UrlSecurityPolicy.isSafeRedirectTarget(fromUrl, toUrl, allowCrossOriginHttps = true)) {
+                completionHandler(null)
+                return
+            }
+            if (UrlSecurityPolicy.isSameOrigin(fromUrl, toUrl)) {
+                completionHandler(newRequest)
+                return
+            }
+            val stripped = (newRequest.mutableCopy() as? NSMutableURLRequest) ?: run {
+                completionHandler(null)
+                return
+            }
+            newRequest.allHTTPHeaderFields?.keys?.forEach { rawKey ->
+                val key = rawKey?.toString() ?: return@forEach
+                if (UrlSecurityPolicy.isSensitiveHeaderName(key)) {
+                    stripped.setValue(null, forHTTPHeaderField = key)
+                }
+            }
+            completionHandler(stripped)
+        }
+    }
 }
 
 @OptIn(ExperimentalForeignApi::class)
 private fun NSData.toByteArray(): ByteArray? {
-    if (length == 0uL) return ByteArray(0)
+    if (length == 0uL || length > Int.MAX_VALUE.toULong()) return ByteArray(0)
     val ptr = this.bytes ?: return null
     return ptr.readBytes(length.toInt())
 }

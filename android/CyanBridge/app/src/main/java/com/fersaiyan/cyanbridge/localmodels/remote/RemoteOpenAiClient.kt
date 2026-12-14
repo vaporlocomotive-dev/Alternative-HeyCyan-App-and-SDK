@@ -204,37 +204,40 @@ object RemoteOpenAiClient {
         onToken: ((String) -> Unit)?,
     ): String {
         val conn = (URL(url).openConnection() as HttpURLConnection)
-        conn.requestMethod = "POST"
-        conn.connectTimeout = CONNECT_TIMEOUT_MS
-        conn.readTimeout = READ_TIMEOUT_MS
-        conn.doOutput = true
-        jsonHeaders(apiKey).forEach { (name, value) -> conn.setRequestProperty(name, value) }
-        conn.setRequestProperty("Accept", "text/event-stream")
-        OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload.toString()) }
+        try {
+            conn.instanceFollowRedirects = false
+            conn.requestMethod = "POST"
+            conn.connectTimeout = CONNECT_TIMEOUT_MS
+            conn.readTimeout = READ_TIMEOUT_MS
+            conn.doOutput = true
+            jsonHeaders(apiKey).forEach { (name, value) -> conn.setRequestProperty(name, value) }
+            conn.setRequestProperty("Accept", "text/event-stream")
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload.toString()) }
 
-        val code = conn.responseCode
-        if (code !in 200..299) {
-            val errBody = BufferedReader(InputStreamReader(conn.errorStream ?: conn.inputStream))
-                .use { it.readText() }
-            conn.disconnect()
-            throw IllegalStateException("Remote server HTTP $code: ${errBody.take(500)}")
-        }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                val errBody = BufferedReader(InputStreamReader(conn.errorStream ?: conn.inputStream))
+                    .use { it.readText() }
+                throw IllegalStateException("Remote server HTTP $code: ${errBody.take(500)}")
+            }
 
-        val result = StringBuilder()
-        BufferedReader(InputStreamReader(conn.inputStream)).use { reader ->
-            while (true) {
-                val line = reader.readLine() ?: break
-                when (val parsed = OpenAiCompatible.parseStreamLine(line)) {
-                    StreamLine.Done -> break
-                    StreamLine.Skip -> Unit
-                    is StreamLine.Token -> {
-                        result.append(parsed.text)
-                        onToken?.invoke(parsed.text)
+            val result = StringBuilder()
+            BufferedReader(InputStreamReader(conn.inputStream)).use { reader ->
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    when (val parsed = OpenAiCompatible.parseStreamLine(line)) {
+                        StreamLine.Done -> break
+                        StreamLine.Skip -> Unit
+                        is StreamLine.Token -> {
+                            result.append(parsed.text)
+                            onToken?.invoke(parsed.text)
+                        }
                     }
                 }
             }
+            return result.toString()
+        } finally {
+            conn.disconnect()
         }
-        conn.disconnect()
-        return result.toString()
     }
 }

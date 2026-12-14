@@ -20,6 +20,7 @@ internal object EyevueOfficialClient {
                 ?: throw IllegalArgumentException("The glasses reported an unexpected model or version ($modelCode $version).")
             val conn = URL(url).openConnection() as HttpURLConnection
             try {
+                conn.instanceFollowRedirects = false
                 conn.connectTimeout = 15_000
                 conn.readTimeout = 20_000
                 conn.setRequestProperty("Accept", "application/json")

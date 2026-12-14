@@ -7,6 +7,7 @@ import com.fersaiyan.cyanbridge.localmodels.device.DeviceCapabilityService
 import com.fersaiyan.cyanbridge.localmodels.storage.InstalledLocalModel
 import com.fersaiyan.cyanbridge.localmodels.storage.LocalModelFileUtils
 import com.fersaiyan.cyanbridge.localmodels.storage.LocalModelStorageRepository
+import com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -35,6 +36,8 @@ class LocalModelDownloadManager(
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(5, TimeUnit.MINUTES)
         .writeTimeout(30, TimeUnit.SECONDS)
+        // Allow HTTPS CDN redirects (OkHttp strips Authorization cross-host), but never downgrade to HTTP.
+        .followSslRedirects(false)
         .build(),
 ) {
     companion object {
@@ -53,6 +56,7 @@ class LocalModelDownloadManager(
     ): InstalledLocalModel = withContext(Dispatchers.IO) {
         require(entry.enabled) { "Model is disabled in catalog" }
         val source = entry.sourceUrl ?: throw IllegalStateException("No direct source URL for this model")
+        require(UrlSecurityPolicy.isHttpsUrl(source)) { "Model download URL must use HTTPS" }
 
         LocalModelStorageRepository.ensureDirs(context)
         LocalModelStorageRepository.findByCatalogId(context, entry.id)?.let { existing ->
@@ -136,7 +140,7 @@ class LocalModelDownloadManager(
         source: String,
     ): InstalledLocalModel {
         val requestBuilder = Request.Builder().url(source).get()
-        if (!authToken.isNullOrBlank() && source.contains("huggingface.co", ignoreCase = true)) {
+        if (!authToken.isNullOrBlank() && UrlSecurityPolicy.isHuggingFaceHttpsUrl(source)) {
             requestBuilder.addHeader("Authorization", "Bearer ${authToken.trim()}")
         }
         val request = requestBuilder.build()

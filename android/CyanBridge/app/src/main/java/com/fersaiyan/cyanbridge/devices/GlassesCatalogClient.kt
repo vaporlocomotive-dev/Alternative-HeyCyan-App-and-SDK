@@ -41,8 +41,14 @@ object GlassesCatalogClient {
     }
 
     private fun refresh(context: Context) {
-        val url = URL("${AiProviderPrefs.getRelayBaseUrl(context).trimEnd('/')}/api/public/glasses-catalog")
+        val relayBase = AiProviderPrefs.getRelayBaseUrl(context).trim().trimEnd('/')
+        if (!com.fersaiyan.cyanbridge.shared.ai.OpenAiCompatible.isCredentialTransportAllowed(relayBase)) {
+            Log.w(TAG, "Refusing catalogue refresh over insecure relay URL")
+            return
+        }
+        val url = URL("$relayBase/api/public/glasses-catalog")
         val connection = (url.openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = false
             requestMethod = "GET"
             connectTimeout = 5000
             readTimeout = 5000

@@ -1,5 +1,7 @@
 package com.fersaiyan.cyanbridge.shared.platform
 
+import com.fersaiyan.cyanbridge.shared.ai.OpenAiCompatible
+import com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -12,8 +14,9 @@ actual class PlatformHttpClient actual constructor() {
     actual suspend fun get(url: String, headers: Map<String, String>): HttpResponse = withContext(Dispatchers.IO) {
         val conn = URL(url).openConnection() as HttpURLConnection
         try {
+            conn.instanceFollowRedirects = false
             conn.requestMethod = "GET"
-            headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
+            safeHeaders(url, headers).forEach { (k, v) -> conn.setRequestProperty(k, v) }
             conn.connectTimeout = 30_000
             conn.readTimeout = 60_000
             conn.connect()
@@ -26,10 +29,12 @@ actual class PlatformHttpClient actual constructor() {
     actual suspend fun post(url: String, body: String, headers: Map<String, String>): HttpResponse = withContext(Dispatchers.IO) {
         val conn = URL(url).openConnection() as HttpURLConnection
         try {
+            conn.instanceFollowRedirects = false
             conn.requestMethod = "POST"
             conn.doOutput = true
-            headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
-            if (headers.containsKey("Content-Type").not()) {
+            val filtered = safeHeaders(url, headers)
+            filtered.forEach { (k, v) -> conn.setRequestProperty(k, v) }
+            if (filtered.keys.none { it.equals("Content-Type", ignoreCase = true) }) {
                 conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
             }
             conn.connectTimeout = 30_000
@@ -51,10 +56,11 @@ actual class PlatformHttpClient actual constructor() {
         val boundary = "----CyanBridgeBoundary${System.currentTimeMillis()}"
         val conn = URL(url).openConnection() as HttpURLConnection
         try {
+            conn.instanceFollowRedirects = false
             conn.requestMethod = "POST"
             conn.doOutput = true
             conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
-            headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
+            safeHeaders(url, headers).forEach { (k, v) -> conn.setRequestProperty(k, v) }
             conn.connectTimeout = 30_000
             conn.readTimeout = 60_000
             conn.connect()
@@ -88,8 +94,9 @@ actual class PlatformHttpClient actual constructor() {
     ): HttpResponse = withContext(Dispatchers.IO) {
         val conn = URL(url).openConnection() as HttpURLConnection
         try {
+            conn.instanceFollowRedirects = false
             conn.requestMethod = "GET"
-            headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
+            safeHeaders(url, headers).forEach { (k, v) -> conn.setRequestProperty(k, v) }
             conn.connectTimeout = 30_000
             conn.readTimeout = 300_000
             conn.connect()
@@ -118,6 +125,9 @@ actual class PlatformHttpClient actual constructor() {
     }
 
     actual fun close() {}
+
+    private fun safeHeaders(url: String, headers: Map<String, String>): Map<String, String> =
+        if (OpenAiCompatible.isCredentialTransportAllowed(url)) headers else UrlSecurityPolicy.stripSensitiveHeaders(headers)
 
     private fun readResponse(conn: HttpURLConnection): HttpResponse {
         val code = conn.responseCode

@@ -249,6 +249,9 @@ internal class HttpGuideTransport(private val context: Context) : GuideTransport
     }
 
     override fun download(url: String, target: File): Boolean {
+        if (!com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isHttpsUrl(url) && !allowsDebugLocalHttp(url)) {
+            return false
+        }
         val tmp = File(target.parentFile, target.name + ".part")
         return try {
             val conn = URL(url).openConnection() as HttpURLConnection

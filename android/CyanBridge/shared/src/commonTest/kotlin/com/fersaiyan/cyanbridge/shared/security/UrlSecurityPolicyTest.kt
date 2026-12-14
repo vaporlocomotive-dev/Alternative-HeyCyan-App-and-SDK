@@ -63,4 +63,75 @@ class UrlSecurityPolicyTest {
         assertFalse(UrlSecurityPolicy.isSafeFilename("bad\u0000name.jpg"))
         assertFalse(UrlSecurityPolicy.isSafeFilename("C:evil.jpg"))
     }
+
+    @Test
+    fun sameOriginAndRedirectPolicyBlockCrossOriginAndDowngrades() {
+        assertTrue(UrlSecurityPolicy.isSameOrigin("https://cyanbridgelabs.com/a", "https://cyanbridgelabs.com:443/b"))
+        assertTrue(UrlSecurityPolicy.isSameOrigin("http://127.0.0.1:80/a", "http://127.0.0.1/b"))
+        assertFalse(UrlSecurityPolicy.isSameOrigin("https://cyanbridgelabs.com/a", "http://cyanbridgelabs.com/a"))
+        assertFalse(UrlSecurityPolicy.isSameOrigin("https://cyanbridgelabs.com/a", "https://other.example/a"))
+        assertFalse(UrlSecurityPolicy.isSameOrigin("https://cyanbridgelabs.com/a", "https://cyanbridgelabs.com:8443/a"))
+        assertFalse(UrlSecurityPolicy.isSameOrigin("https://cyanbridgelabs.com/a", "https://user@cyanbridgelabs.com/a"))
+
+        // API mode (allowCrossOriginHttps = false): only exact same origin allowed.
+        assertTrue(UrlSecurityPolicy.isSafeRedirectTarget("https://cyanbridgelabs.com/v1", "https://cyanbridgelabs.com/v2"))
+        assertFalse(UrlSecurityPolicy.isSafeRedirectTarget("https://cyanbridgelabs.com/v1", "https://cdn.other.example/v2"))
+        assertFalse(UrlSecurityPolicy.isSafeRedirectTarget("https://cyanbridgelabs.com/v1", "http://cyanbridgelabs.com/v2"))
+
+        // CDN mode (allowCrossOriginHttps = true): allows HTTPS cross-host, still blocks HTTP downgrade and userinfo.
+        assertTrue(
+            UrlSecurityPolicy.isSafeRedirectTarget(
+                "https://huggingface.co/org/model.gguf",
+                "https://cdn-lfs.hf.co/blob/123",
+                allowCrossOriginHttps = true,
+            ),
+        )
+        assertFalse(
+            UrlSecurityPolicy.isSafeRedirectTarget(
+                "https://huggingface.co/org/model.gguf",
+                "http://cdn-lfs.hf.co/blob/123",
+                allowCrossOriginHttps = true,
+            ),
+        )
+        assertFalse(
+            UrlSecurityPolicy.isSafeRedirectTarget(
+                "https://huggingface.co/org/model.gguf",
+                "https://user:pass@cdn-lfs.hf.co/blob/123",
+                allowCrossOriginHttps = true,
+            ),
+        )
+    }
+
+    @Test
+    fun sensitiveHeaderFilteringRemovesAuthCookiesTokensAndApiKeys() {
+        val headers = mapOf(
+            "Accept" to "application/json",
+            "Accept-Language" to "en-US",
+            "Authorization" to "Bearer secret",
+            "Proxy-Authorization" to "Basic abc",
+            "Cookie" to "sid=123",
+            "token" to "heycyan-tok",
+            "X-API-Key" to "key-1",
+            "X-Goog-Api-Key" to "key-2",
+            "X-Relay-Ticket" to "ticket-1",
+            "X-Free-Cloud-Followup" to "followup-1",
+            "X-Custom-Secret" to "shh",
+        )
+        val filtered = UrlSecurityPolicy.stripSensitiveHeaders(headers)
+        assertTrue("Accept" in filtered)
+        assertTrue("Accept-Language" in filtered)
+        for (secretKey in listOf(
+            "Authorization",
+            "Proxy-Authorization",
+            "Cookie",
+            "token",
+            "X-API-Key",
+            "X-Goog-Api-Key",
+            "X-Relay-Ticket",
+            "X-Free-Cloud-Followup",
+            "X-Custom-Secret",
+        )) {
+            assertFalse(secretKey in filtered, "Expected $secretKey to be stripped")
+        }
+    }
 }

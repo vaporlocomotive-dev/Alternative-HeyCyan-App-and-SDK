@@ -267,13 +267,17 @@ internal object IosProAccountPlatform : ProAccountPlatform {
     /** "Pro subscription not found" ▸ Send logs: a redacted report to the relay's /logs/submit. */
     override suspend fun sendRestoreFailureLogs(email: String): Result<String> = runCatching {
         val report = buildRestoreFailureReport(email)
+        val targetUrl = "$relayBaseUrl/logs/submit"
+        require(com.fersaiyan.cyanbridge.shared.ai.OpenAiCompatible.isCredentialTransportAllowed(targetUrl)) {
+            "Refusing to send logs over an insecure relay URL"
+        }
         val token = apiToken()
         val headers = buildMap {
             put("Content-Type", "application/json; charset=utf-8")
             if (token.isNotBlank()) put("Authorization", "Bearer $token")
         }
         val response = PlatformHttpClient().post(
-            "$relayBaseUrl/logs/submit",
+            targetUrl,
             report.serialized,
             headers,
         )
@@ -481,7 +485,9 @@ internal object IosRelaySettings : RelaySettings {
             // Pro, or free cloud questions (counted on this account's free allowance, IosFreeCloud).
             if (IosProAccountPlatform.entitlement.isActiveLocally() || IosFreeCloud.isActive) {
                 val token = IosProAccountPlatform.apiToken()
-                if (token.isNotBlank()) put("Authorization", "Bearer $token")
+                if (token.isNotBlank() && com.fersaiyan.cyanbridge.shared.ai.OpenAiCompatible.isCredentialTransportAllowed(baseUrl)) {
+                    put("Authorization", "Bearer $token")
+                }
             }
         }
 

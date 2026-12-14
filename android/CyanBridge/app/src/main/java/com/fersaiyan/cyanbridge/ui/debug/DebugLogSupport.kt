@@ -385,9 +385,13 @@ object DebugLogSupport {
             "Not sent: this is a Firebase Test Lab device"
         }
         val targetBaseUrl = relayBaseUrl(context, relayBaseUrl)
+        require(RemoteOpenAiPrefs.isCredentialTransportAllowed(targetBaseUrl)) {
+            "Refusing to submit debug logs over public cleartext HTTP"
+        }
         val url = URL("$targetBaseUrl/logs/submit")
         val token = ProSubscriptionServerPrefs.getApiToken(context)
         val conn = (url.openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = false
             requestMethod = "POST"
             connectTimeout = 15_000
             readTimeout = 30_000
@@ -397,11 +401,16 @@ object DebugLogSupport {
                 setRequestProperty("Authorization", "Bearer $token")
             }
         }
-        OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(report.serialized) }
-        val code = conn.responseCode
-        val body = BufferedReader(InputStreamReader(if (code in 200..299) conn.inputStream else conn.errorStream ?: conn.inputStream))
-            .use { it.readText() }
-        conn.disconnect()
+        val code: Int
+        val body: String
+        try {
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(report.serialized) }
+            code = conn.responseCode
+            body = BufferedReader(InputStreamReader(if (code in 200..299) conn.inputStream else conn.errorStream ?: conn.inputStream))
+                .use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
         if (code !in 200..299) throw IllegalStateException("HTTP $code: ${body.take(200)}")
         Log.i(TAG, "Report sent: ${report.serialized.length} chars, ${report.redactionCount} redactions")
         org.json.JSONObject(body).optString("log_id", "submitted")

@@ -1,8 +1,10 @@
 package com.fersaiyan.cyanbridge.shared.platform
 
+import com.fersaiyan.cyanbridge.shared.ai.OpenAiCompatible
 import com.fersaiyan.cyanbridge.shared.ai.RelayEventStream
 import com.fersaiyan.cyanbridge.shared.diagnostics.DiagnosticEvents
 import com.fersaiyan.cyanbridge.shared.diagnostics.DiagnosticSubsystem
+import com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.ObjCSignatureOverride
 import kotlinx.coroutines.CancellationException
@@ -14,6 +16,7 @@ import platform.Foundation.NSHTTPURLResponse
 import platform.Foundation.NSMutableURLRequest
 import platform.Foundation.NSString
 import platform.Foundation.NSURL
+import platform.Foundation.NSURLRequest
 import platform.Foundation.NSURLResponse
 import platform.Foundation.NSURLSession
 import platform.Foundation.NSURLSessionConfiguration
@@ -43,12 +46,13 @@ import platform.darwin.NSObject
 internal object IosHttpTransport : HttpTransport {
     private const val TAG = "IosHttpTransport"
 
-    /** Plain requests (completion handler); the system pools its connections per host. */
+    /** Plain requests (completion handler); refuses redirects so relay tokens never leave the origin. */
+    private val plainDelegate = NoRedirectSessionDelegate()
     internal val session: NSURLSession by lazy {
         val config = NSURLSessionConfiguration.defaultSessionConfiguration
         config.HTTPMaximumConnectionsPerHost = 4
         config.waitsForConnectivity = false
-        NSURLSession.sessionWithConfiguration(config)
+        NSURLSession.sessionWithConfiguration(config, delegate = plainDelegate, delegateQueue = null)
     }
 
     /** Streamed requests go through one delegate session (callbacks on its own serial queue). */
@@ -154,7 +158,12 @@ internal object IosHttpTransport : HttpTransport {
         nsRequest.HTTPMethod = request.method.uppercase()
         // NSURLRequest's timeout is the idle time between packets: the read timeout (connect is bounded by it too).
         nsRequest.setTimeoutInterval(maxOf(request.readTimeoutMs, request.connectTimeoutMs) / 1000.0)
-        request.headers.forEach { (name, value) -> nsRequest.setValue(value, forHTTPHeaderField = name) }
+        val headers = if (OpenAiCompatible.isCredentialTransportAllowed(request.url)) {
+            request.headers
+        } else {
+            UrlSecurityPolicy.stripSensitiveHeaders(request.headers)
+        }
+        headers.forEach { (name, value) -> nsRequest.setValue(value, forHTTPHeaderField = name) }
         val body = request.body
         if (body != null) {
             @Suppress("CAST_NEVER_SUCCEEDS")
@@ -197,6 +206,17 @@ internal object IosHttpTransport : HttpTransport {
 
         private fun channel(task: NSURLSessionTask): Channel<StreamEvent>? =
             kotlinx.atomicfu.locks.synchronized(lock) { channels[task.taskIdentifier] }
+
+        @ObjCSignatureOverride
+        override fun URLSession(
+            session: NSURLSession,
+            task: NSURLSessionTask,
+            willPerformHTTPRedirection: NSHTTPURLResponse,
+            newRequest: NSURLRequest,
+            completionHandler: (NSURLRequest?) -> Unit,
+        ) {
+            completionHandler(null)
+        }
 
         @ObjCSignatureOverride
         override fun URLSession(

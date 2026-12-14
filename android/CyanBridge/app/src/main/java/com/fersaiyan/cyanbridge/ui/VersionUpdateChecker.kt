@@ -70,33 +70,40 @@ object VersionUpdateChecker {
 
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val relayUrl = AiProviderPrefs.getRelayBaseUrl(context)
+                val relayUrl = AiProviderPrefs.getRelayBaseUrl(context).trim().trimEnd('/')
+                if (!com.fersaiyan.cyanbridge.shared.ai.OpenAiCompatible.isCredentialTransportAllowed(relayUrl)) {
+                    return@launch
+                }
                 val url = java.net.URL("$relayUrl/version/latest?lang=${updateLanguage(context)}")
                 val connection = url.openConnection() as java.net.HttpURLConnection
-                connection.requestMethod = "GET"
-                connection.connectTimeout = 5000
-                connection.readTimeout = 5000
+                try {
+                    connection.instanceFollowRedirects = false
+                    connection.requestMethod = "GET"
+                    connection.connectTimeout = 5000
+                    connection.readTimeout = 5000
 
-                if (connection.responseCode == 200) {
-                    val response = connection.inputStream.bufferedReader().readText()
-                    val json = org.json.JSONObject(response)
-                    val latestVersion = json.optString("version", "")
-                    val downloadUrl = json.optString("download_url", "")
-                    val playStoreUrl = json.optString("play_store_url", "").ifBlank {
-                        json.optString("playStoreUrl", "")
-                    }.ifBlank { downloadUrl }
-                    val githubUrl = json.optString("github_url", "").ifBlank {
-                        json.optString("githubUrl", "")
-                    }
-                    val highlights = parseHighlights(json)
+                    if (connection.responseCode == 200) {
+                        val response = connection.inputStream.bufferedReader().use { it.readText() }
+                        val json = org.json.JSONObject(response)
+                        val latestVersion = json.optString("version", "")
+                        val downloadUrl = safeExternalUpdateUrl(json.optString("download_url", ""))
+                        val playStoreUrl = safeExternalUpdateUrl(
+                            json.optString("play_store_url", "").ifBlank { json.optString("playStoreUrl", "") },
+                        ).ifBlank { downloadUrl }
+                        val githubUrl = safeExternalUpdateUrl(
+                            json.optString("github_url", "").ifBlank { json.optString("githubUrl", "") },
+                        )
+                        val highlights = parseHighlights(json)
 
-                    withContext(Dispatchers.Main) {
-                        if (latestVersion.isNotBlank()) {
-                            checkAndShowUpdateDialog(context, latestVersion, playStoreUrl, githubUrl, highlights)
+                        withContext(Dispatchers.Main) {
+                            if (latestVersion.isNotBlank()) {
+                                checkAndShowUpdateDialog(context, latestVersion, playStoreUrl, githubUrl, highlights)
+                            }
                         }
                     }
+                } finally {
+                    connection.disconnect()
                 }
-                connection.disconnect()
             } catch (e: Exception) {
                 // Silently fail - version check is not critical
             }
@@ -193,8 +200,8 @@ object VersionUpdateChecker {
                             },
                             onDownload = {
                                 try {
-                                    val url = githubUrl.ifBlank {
-                                        playStoreUrl.ifBlank {
+                                    val url = safeExternalUpdateUrl(githubUrl).ifBlank {
+                                        safeExternalUpdateUrl(playStoreUrl).ifBlank {
                                             "https://github.com/FerSaiyan/Alternative-HeyCyan-App-and-SDK/releases"
                                         }
                                     }
@@ -221,15 +228,19 @@ object VersionUpdateChecker {
         dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
     }
 
+    internal fun safeExternalUpdateUrl(rawUrl: String): String {
+        val candidate = rawUrl.trim()
+        return if (com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isHttpsUrl(candidate)) candidate else ""
+    }
+
     private fun openPlayStore(context: Context, url: String) {
         // Prefer the Play Store app via market://, fall back to https.
-        val httpsUrl = if (url.startsWith("http")) url else PLAY_STORE_FALLBACK_URL
+        val httpsUrl = safeExternalUpdateUrl(url).ifBlank { PLAY_STORE_FALLBACK_URL }
         val marketUrl = when {
             httpsUrl.contains("play.google.com/store/apps/details") -> {
                 val id = Uri.parse(httpsUrl).getQueryParameter("id") ?: "com.fersaiyan.cyanbridge"
                 "market://details?id=$id"
             }
-            httpsUrl.startsWith("market://") -> httpsUrl
             else -> null
         }
         // Try market:// first, then https://

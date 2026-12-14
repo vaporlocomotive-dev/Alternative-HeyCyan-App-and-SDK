@@ -1458,7 +1458,7 @@ object IosLocalModels {
     private fun startForegroundDownload(entry: LocalModelCatalogEntry, url: NSURL, authorization: String, partial: String) {
         val request = NSMutableURLRequest(uRL = url)
         if (authorization.isNotEmpty()) request.setValue(authorization, forHTTPHeaderField = "Authorization")
-        val task = NSURLSession.sharedSession.downloadTaskWithRequest(request) { location, response, error ->
+        val task = HttpsCdnDownloadSession.session.downloadTaskWithRequest(request) { location, response, error ->
             // The temporary file disappears when this handler returns, so move it here.
             val status = (response as? NSHTTPURLResponse)?.statusCode?.toInt() ?: 0
             val failure: TransferFailure? = when {

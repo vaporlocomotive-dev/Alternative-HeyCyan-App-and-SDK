@@ -72,7 +72,11 @@ class ProAccountRelayClient(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
-                postJson("/auth/register", buildJsonObject { put("api_token", existingToken) })
+                val registerUrl = endpoint("/auth/register")
+                require(com.fersaiyan.cyanbridge.shared.ai.OpenAiCompatible.isCredentialTransportAllowed(registerUrl)) {
+                    "Refusing to send account token over public cleartext HTTP"
+                }
+                postJsonTo(registerUrl, buildJsonObject { put("api_token", existingToken) })
             }
         } else {
             postJson("/auth/register", JsonObject(emptyMap()))
@@ -129,11 +133,17 @@ class ProAccountRelayClient(
 
     /** POST /pro/verify; a non-2xx reply fails with `verify_http_<code>` as on Android. */
     suspend fun verifyEntitlement(request: ProVerifyRequest): Result<ProVerifyAnswer> = attempt {
+        val url = endpoint("/pro/verify")
+        if (request.purchaseToken.isNotBlank()) {
+            require(com.fersaiyan.cyanbridge.shared.ai.OpenAiCompatible.isCredentialTransportAllowed(url)) {
+                "Refusing to send purchase token over public cleartext HTTP"
+            }
+        }
         val response = transport.execute(
             HttpRequest(
                 method = "POST",
-                url = endpoint("/pro/verify"),
-                headers = jsonHeaders(),
+                url = url,
+                headers = jsonHeaders(url),
                 body = buildJsonObject {
                     put("purchase_token", request.purchaseToken)
                     put("package_name", request.packageName)
@@ -158,7 +168,11 @@ class ProAccountRelayClient(
     /** POST /web-subscribe/cancel {api_token}: cancels at the end of the billing period. */
     suspend fun cancelSubscription(): Result<ProCancelResult> = attempt {
         val token = ensureToken()
-        val json = postJson("/web-subscribe/cancel", buildJsonObject { put("api_token", token) })
+        val url = endpoint("/web-subscribe/cancel")
+        require(com.fersaiyan.cyanbridge.shared.ai.OpenAiCompatible.isCredentialTransportAllowed(url)) {
+            "Refusing to send account token over public cleartext HTTP"
+        }
+        val json = postJsonTo(url, buildJsonObject { put("api_token", token) })
         ProCancelResult(
             active = json.optBoolean("active", false),
             plan = json.optString("plan").trim().ifBlank { "none" },

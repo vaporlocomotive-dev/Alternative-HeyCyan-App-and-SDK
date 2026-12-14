@@ -128,9 +128,15 @@ internal class OtaCoordinator(
             val btFw = response.firmwareVersion ?: ""
             val hw = response.hardwareVersion ?: ""
 
+            val safeSwuName = "${wifiHw.trim()}.swu"
+            if (wifiHw.isBlank() || !com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isSafeFilename(safeSwuName)) {
+                Log.w("OTAProbe", "Refusing unsafe wifiHw identifier for OTA probe")
+                return@syncDeviceInfo
+            }
+
             // OTA binary URL used by the official app's debug/down path.
             val otaBinaryUrl =
-                "https://qcwxfactory.oss-cn-beijing.aliyuncs.com/bin/glasses/${wifiHw}.swu"
+                "https://qcwxfactory.oss-cn-beijing.aliyuncs.com/bin/glasses/$safeSwuName"
 
             // Try to download the OTA file directly into the app's files dir
             // so you can pull it with `adb` for inspection.
@@ -138,7 +144,7 @@ internal class OtaCoordinator(
             if (!otaDir.exists()) {
                 otaDir.mkdirs()
             }
-            val outFile = File(otaDir, "${wifiHw}.swu")
+            val outFile = File(otaDir, safeSwuName)
 
             CoroutineScope(Dispatchers.IO).launch {
                 try {
@@ -148,33 +154,43 @@ internal class OtaCoordinator(
                     )
                     val url = URL(otaBinaryUrl)
                     val conn = url.openConnection() as HttpURLConnection
-                    conn.requestMethod = "GET"
-                    conn.connectTimeout = 15000
-                    conn.readTimeout = 60000
+                    try {
+                        conn.instanceFollowRedirects = false
+                        conn.requestMethod = "GET"
+                        conn.connectTimeout = 15000
+                        conn.readTimeout = 60000
 
-                    if (conn.responseCode == HttpURLConnection.HTTP_OK) {
-                        conn.inputStream.use { input ->
-                            FileOutputStream(outFile).use { output ->
-                                val buffer = ByteArray(8 * 1024)
-                                while (true) {
-                                    val read = input.read(buffer)
-                                    if (read <= 0) break
-                                    output.write(buffer, 0, read)
+                        if (conn.responseCode == HttpURLConnection.HTTP_OK) {
+                            conn.inputStream.use { input ->
+                                FileOutputStream(outFile).use { output ->
+                                    val buffer = ByteArray(8 * 1024)
+                                    var written = 0L
+                                    val maxProbeBytes = 64L * 1024L * 1024L
+                                    while (true) {
+                                        val read = input.read(buffer)
+                                        if (read <= 0) break
+                                        written += read
+                                        if (written > maxProbeBytes) {
+                                            throw java.io.IOException("OTA probe exceeded size cap")
+                                        }
+                                        output.write(buffer, 0, read)
+                                    }
+                                    output.flush()
                                 }
-                                output.flush()
                             }
+                            Log.i(
+                                "OTAProbe",
+                                "OTA binary download completed: ${outFile.absolutePath} (size=${outFile.length()} bytes)"
+                            )
+                        } else {
+                            Log.e(
+                                "OTAProbe",
+                                "OTA binary download failed, HTTP ${conn.responseCode}"
+                            )
                         }
-                        Log.i(
-                            "OTAProbe",
-                            "OTA binary download completed: ${outFile.absolutePath} (size=${outFile.length()} bytes)"
-                        )
-                    } else {
-                        Log.e(
-                            "OTAProbe",
-                            "OTA binary download failed, HTTP ${conn.responseCode}"
-                        )
+                    } finally {
+                        conn.disconnect()
                     }
-                    conn.disconnect()
                 } catch (e: Exception) {
                     Log.e(
                         "OTAProbe",
