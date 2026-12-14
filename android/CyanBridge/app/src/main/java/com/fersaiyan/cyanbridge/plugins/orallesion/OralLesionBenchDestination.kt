@@ -268,6 +268,7 @@ internal class AndroidOralLesionPlatform(context: Context) : OralLesionPlatform 
             } ?: return@launch
             val uri = FileProvider.getUriForFile(appContext, "${appContext.packageName}.fileprovider", zip)
             val send = Intent(Intent.ACTION_SEND).setType("application/zip").putExtra(Intent.EXTRA_STREAM, uri)
+                .apply { clipData = android.content.ClipData.newRawUri("Oral Lesion Bench", uri) }
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             val chooser = Intent.createChooser(send, "Oral Lesion Bench").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             (screen?.activity ?: appContext).startActivity(chooser)

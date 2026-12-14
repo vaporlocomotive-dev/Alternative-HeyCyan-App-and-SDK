@@ -106,8 +106,13 @@ class TaskerLocalAgentService : Service() {
     private fun newEmbeddingDecisionEngine(): LocalDecisionEngine? {
         if (!AutomationPrefs.isEmbeddingDecisionEnabled(applicationContext)) return null
         val modelPath = AutomationPrefs.getEmbeddingModelPath(applicationContext)
-        if (modelPath.isBlank()) return null
+        if (modelPath.isBlank() || modelPath.length > MAX_MODEL_PATH_CHARS || modelPath.any { it.code < 0x20 || it.code == 0x7F }) return null
         val modelFile = java.io.File(modelPath)
+        val ext = modelFile.extension.lowercase()
+        if (ext != "gguf" && ext != "litertlm") {
+            Log.w(TAG, "Embedding gate disabled: unsupported model extension")
+            return null
+        }
         if (!modelFile.isFile) {
             Log.w(TAG, "Embedding gate disabled: missing model at $modelPath")
             return null
@@ -177,7 +182,7 @@ class TaskerLocalAgentService : Service() {
             LocalAgentIntents.ACTION_GET_STATUS -> emitStatus()
             LocalAgentIntents.ACTION_READ_SCREEN_ALOUD -> readScreenAloudOnce()
             LocalAgentIntents.ACTION_APPROVAL_REPLY -> {
-                val reply = intent.getStringExtra(LocalAgentIntents.EXTRA_APPROVAL_REPLY).orEmpty()
+                val reply = intent.getStringExtra(LocalAgentIntents.EXTRA_APPROVAL_REPLY).orEmpty().trim().take(MAX_APPROVAL_REPLY_CHARS)
                 if (approvalDeferred != null) {
                     approvalVoiceSession.submitExternalReply(reply)
                 } else if (reply.isNotBlank()) {
@@ -247,7 +252,7 @@ class TaskerLocalAgentService : Service() {
             return
         }
 
-        val goal = goalRaw?.trim().orEmpty()
+        val goal = goalRaw?.trim()?.take(MAX_GOAL_CHARS).orEmpty()
         if (goal.isBlank()) {
             finishService("Missing goal", "missing_goal")
             return
@@ -586,6 +591,9 @@ class TaskerLocalAgentService : Service() {
 
         private const val TAG = "TaskerLocalAgent"
         private const val QUERY_MAX_CHARS = 1000
+        private const val MAX_GOAL_CHARS = 2_000
+        private const val MAX_APPROVAL_REPLY_CHARS = 500
+        private const val MAX_MODEL_PATH_CHARS = 1_024
         private const val CHANNEL_ID = "local_agent_tasker"
         private const val NOTIFICATION_ID = 55244
         private const val OBSERVATION_TIMEOUT_MS = 10_000L

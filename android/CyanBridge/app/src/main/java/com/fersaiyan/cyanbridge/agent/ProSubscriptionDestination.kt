@@ -216,8 +216,12 @@ class ProSubscriptionDestination : NavScreen() {
     }
 
     private fun openEmailVerificationLink(url: String) {
+        if (!com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isHttpOrHttpsUrl(url)) {
+            Toast.makeText(this, "Unable to open link. Copy the code from your email.", Toast.LENGTH_LONG).show()
+            return
+        }
         try {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url.trim())))
             Toast.makeText(this, "Opened verification link. Return here after confirming.", Toast.LENGTH_LONG).show()
         } catch (_: Exception) {
             Toast.makeText(this, "Unable to open link. Copy the code from your email.", Toast.LENGTH_LONG).show()

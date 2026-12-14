@@ -22,6 +22,8 @@ import platform.Foundation.NSURLRequest
 import platform.UIKit.UIApplication
 import platform.UIKit.UIDevice
 import platform.WebKit.WKNavigation
+import platform.WebKit.WKNavigationAction
+import platform.WebKit.WKNavigationActionPolicy
 import platform.WebKit.WKNavigationDelegateProtocol
 import platform.WebKit.WKNavigationResponse
 import platform.WebKit.WKNavigationResponsePolicy
@@ -155,6 +157,7 @@ internal object IosWebSearch {
     private const val OPEN_LEAD_STABLE_MS = 2_000L
     private const val NO_ASSIST_MS = 1_000L
     private const val MAX_INFO_BOX_CHARS = 800
+    private val GOOGLE_REGIONAL_HOST = Regex("""^(www|consent|accounts|ipv4|ipv6)\.google\.[a-z]{2,3}(\.[a-z]{2})?$""")
     private val NOT_FOUND = Regex("""no relevant information|couldn't find|could not find""", RegexOption.IGNORE_CASE)
 
     private data class PageState(
@@ -168,9 +171,29 @@ internal object IosWebSearch {
         val overviewText: String = "",
     )
 
-    /** Main-frame load failures (offline, DNS, TLS, HTTP errors other than Google's 429 challenge). */
-    private class LoadWatcher : NSObject(), WKNavigationDelegateProtocol {
+    /** Main-frame load failures and navigation policy (HTTPS search-engine origins only). */
+    private class LoadWatcher(private val engine: IosWebSearchEngine) : NSObject(), WKNavigationDelegateProtocol {
         var error: String? = null
+
+        override fun webView(
+            webView: WKWebView,
+            decidePolicyForNavigationAction: WKNavigationAction,
+            decisionHandler: (WKNavigationActionPolicy) -> Unit,
+        ) {
+            val url = decidePolicyForNavigationAction.request.URL
+            val scheme = url?.scheme?.lowercase()
+            val host = url?.host?.lowercase().orEmpty()
+            val isMainFrame = decidePolicyForNavigationAction.targetFrame?.isMainFrame() != false
+            val allowed = scheme == "https" && host.isNotEmpty() && (!isMainFrame || when (engine) {
+                IosWebSearchEngine.DUCKDUCKGO -> host == "duckduckgo.com" || host.endsWith(".duckduckgo.com")
+                IosWebSearchEngine.GOOGLE -> host == "google.com" || host.endsWith(".google.com") ||
+                    GOOGLE_REGIONAL_HOST.matches(host)
+            })
+            decisionHandler(
+                if (allowed) WKNavigationActionPolicy.WKNavigationActionPolicyAllow
+                else WKNavigationActionPolicy.WKNavigationActionPolicyCancel,
+            )
+        }
 
         @ObjCSignatureOverride
         override fun webView(webView: WKWebView, didFailProvisionalNavigation: WKNavigation?, withError: NSError) {
@@ -216,7 +239,7 @@ internal object IosWebSearch {
         // Cookies persist like Safari's (a consent choice is kept between searches).
         config.websiteDataStore = WKWebsiteDataStore.defaultDataStore()
         val web = WKWebView(frame = CGRectMake(0.0, 0.0, 412.0, 900.0), configuration = config)
-        val watcher = LoadWatcher()
+        val watcher = LoadWatcher(engine)
         try {
             web.customUserAgent = safariUserAgent()
             web.navigationDelegate = watcher

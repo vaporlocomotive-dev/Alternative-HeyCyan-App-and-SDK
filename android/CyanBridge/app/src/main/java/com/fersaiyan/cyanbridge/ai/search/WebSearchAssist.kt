@@ -2,11 +2,20 @@ package com.fersaiyan.cyanbridge.ai.search
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.net.Uri
 import android.os.SystemClock
 import android.util.Log
+import android.webkit.CookieManager
+import android.webkit.GeolocationPermissions
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
+import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import kotlinx.coroutines.Dispatchers
@@ -15,6 +24,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.json.JSONTokener
+import java.io.ByteArrayInputStream
 import java.net.URLEncoder
 import kotlin.coroutines.resume
 
@@ -180,11 +190,59 @@ object WebSearchAssist {
         }
         var loadError: String? = null
         try {
-            web.settings.javaScriptEnabled = true
-            web.settings.domStorageEnabled = true
-            // The "; wv" marker gets the reduced in-app page; present as the phone's Chrome.
-            web.settings.userAgentString = web.settings.userAgentString.replace("; wv)", ")")
+            web.settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                allowFileAccess = false
+                allowContentAccess = false
+                @Suppress("DEPRECATION")
+                allowFileAccessFromFileURLs = false
+                @Suppress("DEPRECATION")
+                allowUniversalAccessFromFileURLs = false
+                setGeolocationEnabled(false)
+                javaScriptCanOpenWindowsAutomatically = false
+                setSupportMultipleWindows(false)
+                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                // The "; wv" marker gets the reduced in-app page; present as the phone's Chrome.
+                userAgentString = userAgentString.replace("; wv)", ")")
+            }
+            CookieManager.getInstance().setAcceptThirdPartyCookies(web, false)
+            web.webChromeClient = object : WebChromeClient() {
+                override fun onPermissionRequest(request: PermissionRequest) = request.deny()
+
+                override fun onGeolocationPermissionsShowPrompt(origin: String?, callback: GeolocationPermissions.Callback) =
+                    callback.invoke(origin, false, false)
+
+                override fun onJsAlert(view: WebView?, url: String?, message: String?, result: JsResult): Boolean {
+                    result.cancel()
+                    return true
+                }
+
+                override fun onJsConfirm(view: WebView?, url: String?, message: String?, result: JsResult): Boolean {
+                    result.cancel()
+                    return true
+                }
+
+                override fun onJsPrompt(
+                    view: WebView?,
+                    url: String?,
+                    message: String?,
+                    defaultValue: String?,
+                    result: JsPromptResult,
+                ): Boolean {
+                    result.cancel()
+                    return true
+                }
+            }
             web.webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+                    !WebSearchUrlPolicy.isAllowedMainFrameNavigation(engine, request.url)
+
+                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                    if (WebSearchUrlPolicy.isAllowedSubresource(request.url)) return null
+                    return WebResourceResponse("text/plain", null, 403, "Forbidden", mapOf("Cache-Control" to "no-store"), ByteArrayInputStream(ByteArray(0)))
+                }
+
                 override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                     if (request.isForMainFrame) loadError = "${error.errorCode} ${error.description}"
                 }
@@ -194,6 +252,12 @@ object WebSearchAssist {
                     if (request.isForMainFrame && response.statusCode >= 400 && response.statusCode != 429) {
                         loadError = "HTTP ${response.statusCode}"
                     }
+                }
+
+                override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail?): Boolean {
+                    loadError = "renderer_gone"
+                    Log.w(TAG, "Off-screen search WebView renderer gone (crash=${detail?.didCrash()})")
+                    return true
                 }
             }
             // Off-screen but laid out at phone size, so the page renders as it would on screen.
@@ -315,4 +379,22 @@ object WebSearchAssist {
             if (done.isActive) done.resume(state)
         }
     }
+}
+
+/** Restricts the off-screen search WebView to HTTPS search-engine origins and blocks file/content/custom schemes. */
+internal object WebSearchUrlPolicy {
+    private val GOOGLE_REGIONAL_HOST = Regex("""^(www|consent|accounts|ipv4|ipv6)\.google\.[a-z]{2,3}(\.[a-z]{2})?$""")
+
+    fun isAllowedMainFrameNavigation(engine: WebSearchEngine, uri: Uri?): Boolean {
+        if (uri == null || !uri.scheme.equals("https", ignoreCase = true)) return false
+        if (uri.port != -1 && uri.port != 443) return false
+        val host = uri.host?.lowercase()?.takeIf { it.isNotBlank() } ?: return false
+        return when (engine) {
+            WebSearchEngine.DUCKDUCKGO -> host == "duckduckgo.com" || host.endsWith(".duckduckgo.com")
+            WebSearchEngine.GOOGLE -> host == "google.com" || host.endsWith(".google.com") || GOOGLE_REGIONAL_HOST.matches(host)
+        }
+    }
+
+    fun isAllowedSubresource(uri: Uri?): Boolean =
+        uri != null && uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank()
 }

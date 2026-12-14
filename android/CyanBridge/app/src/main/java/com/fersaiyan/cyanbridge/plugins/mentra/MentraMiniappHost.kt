@@ -25,6 +25,9 @@ import com.fersaiyan.cyanbridge.shared.plugins.mentra.MiniappHttpResponse
 import com.fersaiyan.cyanbridge.shared.plugins.mentra.MiniappPermissionPolicy
 import com.fersaiyan.cyanbridge.shared.plugins.mentra.MiniappRuntimeBridge
 import com.fersaiyan.cyanbridge.shared.plugins.mentra.MiniappRuntimePlatform
+import com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy
+import java.net.InetAddress
+import java.net.URI
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -253,9 +256,12 @@ class RunningMiniapp internal constructor(
         tts?.stop()
     }
 
-    override fun openUrl(url: String): Boolean = runCatching {
-        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-    }.isSuccess
+    override fun openUrl(url: String): Boolean {
+        if (!UrlSecurityPolicy.isHttpOrHttpsUrl(url)) return false
+        return runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url.trim())).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.isSuccess
+    }
 
     // endregion
 
@@ -272,39 +278,70 @@ class RunningMiniapp internal constructor(
         }
     }
 
-    /** `fetch` for the background (http/https only, capped), and random bytes for `crypto`. */
+    /** `fetch` for the background (http/https only, SSRF-guarded, capped), and random bytes for `crypto`. */
     private inner class Platform : MiniappRuntimePlatform {
         override fun randomBytes(count: Int): ByteArray = ByteArray(count).also(random::nextBytes)
 
         override suspend fun http(request: MiniappHttpRequest): MiniappHttpResponse = withContext(Dispatchers.IO) {
-            val connection = URL(request.url).openConnection() as HttpURLConnection
-            try {
-                connection.requestMethod = request.method
-                connection.connectTimeout = 30_000
-                connection.readTimeout = 60_000
-                connection.useCaches = false
-                request.headers.forEach { (k, v) -> connection.setRequestProperty(k, v) }
-                request.body?.let { body ->
-                    connection.doOutput = true
-                    connection.outputStream.use { it.write(body) }
-                }
-                val status = connection.responseCode
-                val stream = if (status >= 400) connection.errorStream else connection.inputStream
-                val out = ByteArrayOutputStream()
-                stream?.use { input ->
-                    val buffer = ByteArray(32 * 1024)
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        out.write(buffer, 0, read)
-                        if (out.size() > MiniappRuntimeBridge.MAX_FETCH_BYTES) throw MiniappException("Response too large")
+            var currentUrl = request.url
+            var currentMethod = request.method
+            var currentBody = request.body
+            var currentHeaders = request.headers
+            var redirects = 0
+            while (true) {
+                val parsed = MiniappHttpSecurityPolicy.validateRequestUrl(currentUrl)
+                val connection = parsed.openConnection() as HttpURLConnection
+                try {
+                    connection.instanceFollowRedirects = false
+                    connection.requestMethod = currentMethod
+                    connection.connectTimeout = 30_000
+                    connection.readTimeout = 60_000
+                    connection.useCaches = false
+                    currentHeaders.forEach { (k, v) -> connection.setRequestProperty(k, v) }
+                    currentBody?.let { body ->
+                        connection.doOutput = true
+                        connection.outputStream.use { it.write(body) }
                     }
+                    val status = connection.responseCode
+                    if (status in REDIRECT_STATUSES) {
+                        val location = connection.getHeaderField("Location")
+                            ?: throw MiniappException("Redirect missing Location header")
+                        if (++redirects > MiniappHttpSecurityPolicy.MAX_REDIRECTS) {
+                            throw MiniappException("Too many redirects")
+                        }
+                        val nextUrl = URI(currentUrl).resolve(location).toString()
+                        val sameOrigin = MiniappHttpSecurityPolicy.isSameOrigin(currentUrl, nextUrl)
+                        if (!sameOrigin) {
+                            currentHeaders = currentHeaders.filterKeys { key ->
+                                !key.equals("authorization", ignoreCase = true) && !key.equals("cookie", ignoreCase = true)
+                            }
+                        }
+                        if (status == 303 || ((status == 301 || status == 302) && currentMethod == "POST")) {
+                            currentMethod = "GET"
+                            currentBody = null
+                        }
+                        currentUrl = nextUrl
+                        continue
+                    }
+                    val stream = if (status >= 400) connection.errorStream else connection.inputStream
+                    val out = ByteArrayOutputStream()
+                    stream?.use { input ->
+                        val buffer = ByteArray(32 * 1024)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            out.write(buffer, 0, read)
+                            if (out.size() > MiniappRuntimeBridge.MAX_FETCH_BYTES) throw MiniappException("Response too large")
+                        }
+                    }
+                    val headers = connection.headerFields.entries.mapNotNull { (k, v) -> k?.let { it to v.joinToString(", ") } }.toMap()
+                    return@withContext MiniappHttpResponse(status, connection.responseMessage.orEmpty(), headers, out.toByteArray())
+                } finally {
+                    connection.disconnect()
                 }
-                val headers = connection.headerFields.entries.mapNotNull { (k, v) -> k?.let { it to v.joinToString(", ") } }.toMap()
-                MiniappHttpResponse(status, connection.responseMessage.orEmpty(), headers, out.toByteArray())
-            } finally {
-                connection.disconnect()
             }
+            @Suppress("UNREACHABLE_CODE")
+            throw MiniappException("Redirect loop")
         }
     }
 
@@ -314,5 +351,64 @@ class RunningMiniapp internal constructor(
         /** Glasses displays take a frame about every 300 ms (Mentra's display manager throttle). */
         const val DISPLAY_INTERVAL_MS = 300L
         const val MAX_LOG_LINES = 200
+        private val REDIRECT_STATUSES = setOf(301, 302, 303, 307, 308)
     }
+}
+
+/** Blocks untrusted miniapp `fetch` calls from reaching localhost, LAN/glasses IPs, or non-HTTP(S) targets. */
+internal object MiniappHttpSecurityPolicy {
+    const val MAX_REDIRECTS = 5
+
+    fun isDisallowedHost(host: String): Boolean {
+        val lower = host.trim().lowercase().trimEnd('.')
+        if (lower.isEmpty()) return true
+        if (lower == "localhost" || lower.endsWith(".localhost") || lower.endsWith(".local")) return true
+        if (UrlSecurityPolicy.isRfc1918PrivateIpv4(lower)) return true
+        return false
+    }
+
+    fun isDisallowedAddress(address: InetAddress): Boolean {
+        if (address.isAnyLocalAddress ||
+            address.isLoopbackAddress ||
+            address.isLinkLocalAddress ||
+            address.isSiteLocalAddress ||
+            address.isMulticastAddress
+        ) {
+            return true
+        }
+        val bytes = address.address
+        // Carrier-grade NAT 100.64.0.0/10
+        if (bytes.size == 4 && (bytes[0].toInt() and 0xFF) == 100 && (bytes[1].toInt() and 0xC0) == 64) return true
+        // IPv6 Unique Local Address fc00::/7
+        if (bytes.size == 16 && (bytes[0].toInt() and 0xFE) == 0xFC) return true
+        return false
+    }
+
+    fun validateRequestUrl(rawUrl: String): URL {
+        if (!UrlSecurityPolicy.isHttpOrHttpsUrl(rawUrl)) {
+            throw MiniappException("Only http(s) URLs are allowed")
+        }
+        val url = URL(rawUrl)
+        val host = url.host.orEmpty()
+        if (isDisallowedHost(host)) {
+            throw MiniappException("Blocked local/private network host")
+        }
+        val resolved = runCatching { InetAddress.getAllByName(host) }.getOrElse {
+            throw MiniappException("Unable to resolve host")
+        }
+        if (resolved.isEmpty() || resolved.any(::isDisallowedAddress)) {
+            throw MiniappException("Blocked local/private network address")
+        }
+        return url
+    }
+
+    fun isSameOrigin(first: String, second: String): Boolean = runCatching {
+        val a = URL(first)
+        val b = URL(second)
+        val portA = if (a.port != -1) a.port else a.defaultPort
+        val portB = if (b.port != -1) b.port else b.defaultPort
+        a.protocol.equals(b.protocol, ignoreCase = true) &&
+            a.host.equals(b.host, ignoreCase = true) &&
+            portA == portB
+    }.getOrDefault(false)
 }

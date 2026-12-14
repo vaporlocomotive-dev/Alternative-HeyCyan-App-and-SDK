@@ -579,6 +579,7 @@ object DebugLogSupport {
                         }.trim(),
                     )
                     putExtra(Intent.EXTRA_STREAM, uri)
+                    clipData = android.content.ClipData.newRawUri("CyanBridge debug logs", uri)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
                 try {
@@ -602,13 +603,33 @@ object DebugLogSupport {
         val dir = (context.getExternalFilesDir(null) ?: context.filesDir)
             .let { File(it, "debug-logs") }
             .apply { mkdirs() }
+        pruneManualLogFiles(dir)
         val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val safeType = issueType
             .lowercase(Locale.US)
             .replace(Regex("[^a-z0-9]+"), "-")
             .trim('-')
+            .take(40)
             .ifBlank { "general" }
         return File(dir, "cyanbridge_${safeType}_$timestamp.txt").apply { writeText(text) }
+    }
+
+    internal fun pruneManualLogFiles(
+        dir: File,
+        nowMs: Long = System.currentTimeMillis(),
+        maxAgeMs: Long = 24L * 60L * 60L * 1000L,
+        maxRetained: Int = 10,
+    ) {
+        val existing = dir.listFiles()
+            ?.filter { it.isFile && it.name.startsWith("cyanbridge_") && it.name.endsWith(".txt") }
+            ?.sortedByDescending { it.lastModified() }
+            ?: return
+        existing.forEachIndexed { index, file ->
+            val expired = nowMs - file.lastModified() > maxAgeMs
+            if (expired || index >= maxRetained) {
+                runCatching { file.delete() }
+            }
+        }
     }
 
     fun isValidOptionalContactEmail(value: String): Boolean =

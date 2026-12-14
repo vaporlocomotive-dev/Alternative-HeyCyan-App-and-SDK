@@ -415,21 +415,27 @@ class CommunityPluginsDestination : NavScreen() {
     }
 
     private fun downloadTaskerProject(link: String, fileName: String): File {
+        require(com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isHttpsUrl(link)) {
+            "Tasker project URL must use HTTPS"
+        }
         val connection = java.net.URL(link).openConnection() as java.net.HttpURLConnection
         val xml = try {
             connection.connectTimeout = 10_000
             connection.readTimeout = 30_000
             connection.instanceFollowRedirects = true
             if (connection.responseCode !in 200..299) error("HTTP ${connection.responseCode}")
-            connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            readBoundedUtf8(connection.inputStream, MAX_TASKER_PROJECT_BYTES)
         } finally {
             connection.disconnect()
         }
         requireValidTaskerProject(xml)
 
         val directory = File(cacheDir, "tasker-downloads").apply { mkdirs() }
-        val safeFileName = fileName.substringAfterLast('/').substringAfterLast('\\')
+        val candidateName = fileName.substringAfterLast('/').substringAfterLast('\\')
+        val safeFileName = candidateName.takeIf(com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy::isSafeFilename)
+            ?: "tasker_project.prj.xml"
         val destination = File(directory, safeFileName)
+        check(destination.canonicalFile.parentFile == directory.canonicalFile) { "Unsafe Tasker filename" }
         val temporary = File(directory, "$safeFileName.part")
         temporary.writeText(xml, Charsets.UTF_8)
         if (destination.exists()) check(destination.delete()) { "Could not replace the cached Tasker project" }
@@ -437,7 +443,25 @@ class CommunityPluginsDestination : NavScreen() {
         return destination
     }
 
+    private fun readBoundedUtf8(input: java.io.InputStream, maxBytes: Int): String {
+        val out = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(16 * 1024)
+        input.use { stream ->
+            while (true) {
+                val read = stream.read(buffer)
+                if (read < 0) break
+                if (out.size() + read > maxBytes) error("Tasker project exceeds $maxBytes bytes")
+                out.write(buffer, 0, read)
+            }
+        }
+        return out.toString(Charsets.UTF_8.name())
+    }
+
     private fun saveTaskerProfile(title: String, link: String, fileName: String, destination: Uri) {
+        if (!com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isHttpsUrl(link)) {
+            Toast.makeText(this, "Could not download $title: HTTPS URL required", Toast.LENGTH_LONG).show()
+            return
+        }
         Toast.makeText(this, "Downloading $title...", Toast.LENGTH_SHORT).show()
         val appContext = applicationContext
         val screenRef = WeakReference(this)
@@ -448,10 +472,11 @@ class CommunityPluginsDestination : NavScreen() {
                     connection.connectTimeout = 10_000
                     connection.readTimeout = 30_000
                     if (connection.responseCode !in 200..299) error("HTTP ${connection.responseCode}")
-                    connection.inputStream.use { input ->
-                        appContext.contentResolver.openOutputStream(destination)?.use(input::copyTo)
-                            ?: error("The selected folder could not create the file")
-                    }
+                    val xml = readBoundedUtf8(connection.inputStream, MAX_TASKER_PROJECT_BYTES)
+                    requireValidTaskerProject(xml)
+                    appContext.contentResolver.openOutputStream(destination)?.use { output ->
+                        output.write(xml.toByteArray(Charsets.UTF_8))
+                    } ?: error("The selected folder could not create the file")
                 } finally {
                     connection.disconnect()
                 }
@@ -479,6 +504,7 @@ class CommunityPluginsDestination : NavScreen() {
     }
 
     private companion object {
+        private const val MAX_TASKER_PROJECT_BYTES = 2 * 1024 * 1024
         private const val TASKER_AI_ID = "tasker_ai_assistant"
         private const val TASKER_PROFILE_BASE_URL =
             "https://cyanbridgelabs.com/downloads/tasker/2026-08-24"

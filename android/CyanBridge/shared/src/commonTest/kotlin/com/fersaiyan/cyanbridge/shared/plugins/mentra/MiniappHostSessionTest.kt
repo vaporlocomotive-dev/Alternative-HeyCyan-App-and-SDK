@@ -219,5 +219,54 @@ class MiniappHostSessionTest {
         assertTrue(refused is MiniappDispatchException && refused.code == "NOT_IMPLEMENTED")
     }
 
+    @Test
+    fun runtimeBridgeAndSessionRejectUnsafeUrlsMethodsHeadersAndOversizedBodies() {
+        val h = Harness()
+        val delivered = mutableListOf<String>()
+        val bridge = MiniappRuntimeBridge(
+            h.session,
+            MiniappKeyValueStore(null) {},
+            object : MiniappRuntimePlatform {
+                override fun randomBytes(count: Int) = ByteArray(count)
+                override suspend fun http(request: MiniappHttpRequest) = error("should not execute")
+            },
+            CoroutineScope(Dispatchers.Unconfined),
+            delivered::add,
+        )
+
+        // Unsupported HTTP method
+        bridge.dispatch("fetch", "request", """{"args":[{"url":"https://example.com/a","method":"TRACE"}],"reqId":"m1"}""")
+        assertTrue(delivered.last().contains("INVALID_METHOD"))
+
+        // CRLF header injection
+        bridge.dispatch(
+            "fetch",
+            "request",
+            """{"args":[{"url":"https://example.com/a","method":"GET","headers":{"X-Test":"ok\r\nEvil: 1"}}],"reqId":"h1"}""",
+        )
+        assertTrue(delivered.last().contains("INVALID_HEADERS"))
+
+        // Malformed URL with whitespace/backslash
+        bridge.dispatch("fetch", "request", """{"args":[{"url":"https://example.com\\evil","method":"GET"}],"reqId":"u1"}""")
+        assertTrue(delivered.last().contains("INVALID_URL"))
+
+        // Oversized base64 request body
+        val hugeBody = "A".repeat((MiniappRuntimeBridge.MAX_FETCH_REQUEST_BYTES / 3 + 10) * 4)
+        bridge.dispatch(
+            "fetch",
+            "request",
+            """{"args":[{"url":"https://example.com/upload","method":"POST","bodyBase64":"$hugeBody"}],"reqId":"b1"}""",
+        )
+        assertTrue(delivered.last().contains("PAYLOAD_TOO_LARGE"))
+
+        // miniapp_open_url rejects malformed http(s) URLs with backslashes or control chars
+        h.send("""{"type":"miniapp_open_url","url":"https://example.com\\evil"}""", "o1")
+        assertEquals("miniapp_request_result", h.last().type)
+        assertEquals("false", h.last()["ok"]!!.jsonPrimitive.content)
+        h.send("""{"type":"miniapp_open_url","url":"https://example.com/ok"}""", "o2")
+        assertEquals("miniapp_request_result", h.last().type)
+        assertEquals("true", h.last()["ok"]!!.jsonPrimitive.content)
+    }
+
     private fun kotlinx.serialization.json.JsonPrimitive.contentOrNullValue(): String? = if (this is kotlinx.serialization.json.JsonNull) null else content
 }

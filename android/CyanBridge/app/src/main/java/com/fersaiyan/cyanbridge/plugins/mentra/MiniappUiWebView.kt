@@ -20,6 +20,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -136,15 +137,15 @@ class MiniappUiWebView(
     private inner class Client : WebViewClient() {
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
             val url = request.url
-            if (url.scheme == "https" && url.host == app.host) return servePackage(request)
-            if (url.scheme == "https" || url.scheme == "http") return null
+            if (isMiniappOrigin(url)) return servePackage(request)
+            if (url.scheme.equals("https", ignoreCase = true) && !url.host.isNullOrBlank()) return null
             return response(403, ByteArray(0))
         }
 
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             val url = request.url
-            if (url.scheme == "https" && url.host == app.host) return false
-            if (request.isForMainFrame && (url.scheme == "https" || url.scheme == "http")) {
+            if (isMiniappOrigin(url)) return false
+            if (request.isForMainFrame && request.hasGesture() && UrlSecurityPolicy.isHttpOrHttpsUrl(url.toString())) {
                 runCatching { view.context.startActivity(Intent(Intent.ACTION_VIEW, url).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
             }
             return true
@@ -158,11 +159,27 @@ class MiniappUiWebView(
         }
     }
 
+    private fun isMiniappOrigin(url: Uri?): Boolean =
+        url != null && url.scheme == "https" && url.host == app.host && (url.port == -1 || url.port == 443)
+
     private class Chrome : WebChromeClient() {
         override fun onPermissionRequest(request: PermissionRequest) = request.deny()
 
         override fun onGeolocationPermissionsShowPrompt(origin: String?, callback: GeolocationPermissions.Callback) =
             callback.invoke(origin, false, false)
+
+        override fun onShowFileChooser(
+            webView: WebView?,
+            filePathCallback: android.webkit.ValueCallback<Array<Uri>>?,
+            fileChooserParams: FileChooserParams?,
+        ): Boolean = false
+
+        override fun onCreateWindow(
+            view: WebView?,
+            isDialog: Boolean,
+            isUserGesture: Boolean,
+            resultMsg: android.os.Message?,
+        ): Boolean = false
     }
 
     private fun servePackage(request: WebResourceRequest): WebResourceResponse {
@@ -170,7 +187,14 @@ class MiniappUiWebView(
         val path = Uri.decode(request.url.encodedPath.orEmpty()).removePrefix("/").ifEmpty { app.manifest.uiEntry.orEmpty() }
         val file = store.payloadFile(app, path) ?: return response(404, ByteArray(0))
         val mime = mimeType(path)
-        val headers = mapOf("Cache-Control" to "no-store", "X-Content-Type-Options" to "nosniff", "Referrer-Policy" to "no-referrer")
+        val headers = mutableMapOf(
+            "Cache-Control" to "no-store",
+            "X-Content-Type-Options" to "nosniff",
+            "Referrer-Policy" to "no-referrer",
+        )
+        if (mime == "text/html") {
+            headers["Content-Security-Policy"] = "form-action 'none'; base-uri 'self'; frame-ancestors 'none'"
+        }
         val textual = mime.startsWith("text/") || mime.endsWith("javascript") || mime.endsWith("json") || mime.endsWith("svg+xml")
         return WebResourceResponse(mime, if (textual) "utf-8" else null, 200, "OK", headers, file.inputStream())
     }

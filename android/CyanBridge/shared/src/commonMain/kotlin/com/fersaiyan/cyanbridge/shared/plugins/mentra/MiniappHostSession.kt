@@ -1,5 +1,6 @@
 package com.fersaiyan.cyanbridge.shared.plugins.mentra
 
+import com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.serialization.json.Json
@@ -398,7 +399,7 @@ class MiniappHostSession(
             "miniapp_stop_audio" -> { device.stopSpeaking(); reply(requestId) }
             "miniapp_open_url" -> {
                 val url = payload.string("url")
-                if (url != null && (url.startsWith("https://") || url.startsWith("http://")) && device.openUrl(url)) reply(requestId)
+                if (url != null && UrlSecurityPolicy.isHttpOrHttpsUrl(url) && device.openUrl(url)) reply(requestId)
                 else fail(requestId, INVALID_ARGUMENT, "Only http(s) URLs can be opened")
             }
             else -> fail(requestId, NOT_IMPLEMENTED, "$type is not available in CyanBridge yet")

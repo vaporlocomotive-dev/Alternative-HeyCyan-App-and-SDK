@@ -1,5 +1,6 @@
 package com.fersaiyan.cyanbridge.shared.plugins.mentra
 
+import com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlinx.coroutines.CancellationException
@@ -101,14 +102,47 @@ class MiniappRuntimeBridge(
     @OptIn(ExperimentalEncodingApi::class)
     private fun fetch(reqId: String, options: JsonObject?) {
         val url = options?.string("url")
-        if (url == null || !(url.startsWith("https://") || url.startsWith("http://")) || url.length > 8_192) {
+        if (url == null || url.length > MAX_FETCH_URL_CHARS || !UrlSecurityPolicy.isHttpOrHttpsUrl(url)) {
             respondError(reqId, "INVALID_URL", "fetch only supports http(s) URLs")
             return
         }
-        val headers = (options["headers"] as? JsonObject)?.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.content?.let { k to it } }?.toMap().orEmpty()
-        val body = options.string("bodyBase64")?.let { runCatching { Base64.decode(it) }.getOrNull() }
-            ?: options.string("body")?.encodeToByteArray()
-        val request = MiniappHttpRequest(url, options.string("method")?.uppercase() ?: "GET", headers, body)
+        val method = options.string("method")?.trim()?.uppercase() ?: "GET"
+        if (method !in ALLOWED_HTTP_METHODS) {
+            respondError(reqId, "INVALID_METHOD", "Unsupported HTTP method")
+            return
+        }
+        val rawHeaders = (options["headers"] as? JsonObject)?.entries.orEmpty()
+        if (rawHeaders.size > MAX_FETCH_HEADERS) {
+            respondError(reqId, "INVALID_HEADERS", "Too many HTTP headers")
+            return
+        }
+        val headers = LinkedHashMap<String, String>(rawHeaders.size)
+        for ((name, valueElement) in rawHeaders) {
+            val value = (valueElement as? JsonPrimitive)?.content ?: continue
+            if (name.isBlank() || name.length > MAX_HEADER_NAME_CHARS || value.length > MAX_HEADER_VALUE_CHARS ||
+                hasHeaderControlChars(name) || hasHeaderControlChars(value)
+            ) {
+                respondError(reqId, "INVALID_HEADERS", "Invalid HTTP header")
+                return
+            }
+            headers[name] = value
+        }
+        val rawBodyBase64 = options.string("bodyBase64")
+        val body = when {
+            rawBodyBase64 != null -> {
+                if (rawBodyBase64.length > (MAX_FETCH_REQUEST_BYTES / 3 + 2) * 4) {
+                    respondError(reqId, "PAYLOAD_TOO_LARGE", "Request body is too large")
+                    return
+                }
+                runCatching { Base64.decode(rawBodyBase64) }.getOrNull()
+            }
+            else -> options.string("body")?.encodeToByteArray()
+        }
+        if (body != null && body.size > MAX_FETCH_REQUEST_BYTES) {
+            respondError(reqId, "PAYLOAD_TOO_LARGE", "Request body is too large")
+            return
+        }
+        val request = MiniappHttpRequest(url, method, headers, body)
         scope.launch {
             val response = try {
                 platform.http(request)
@@ -144,8 +178,17 @@ class MiniappRuntimeBridge(
 
     private fun JsonObject.string(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
 
+    private fun hasHeaderControlChars(value: String): Boolean =
+        value.any { it == '\r' || it == '\n' || it.code < 0x20 && it != '\t' || it.code == 0x7F }
+
     companion object {
         const val MAX_RANDOM_BYTES = 1024 * 1024
         const val MAX_FETCH_BYTES = 10 * 1024 * 1024
+        const val MAX_FETCH_REQUEST_BYTES = 2 * 1024 * 1024
+        const val MAX_FETCH_URL_CHARS = 8_192
+        const val MAX_FETCH_HEADERS = 64
+        const val MAX_HEADER_NAME_CHARS = 128
+        const val MAX_HEADER_VALUE_CHARS = 4_096
+        val ALLOWED_HTTP_METHODS = setOf("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
     }
 }
