@@ -10,28 +10,37 @@ import com.fersaiyan.cyanbridge.agent.ProSubscriptionDestination
 import com.fersaiyan.cyanbridge.ai.router.UrlConnectionHttpTransport
 import com.fersaiyan.cyanbridge.ai.search.WebSearchEngine
 import com.fersaiyan.cyanbridge.ai.search.WebSearchUrlPolicy
+import com.fersaiyan.cyanbridge.customization.CustomFirmwareBundleReader
 import com.fersaiyan.cyanbridge.devices.eyevue.EyevueManager
 import com.fersaiyan.cyanbridge.devices.eyevue.EyevueMediaSync
 import com.fersaiyan.cyanbridge.devices.eyevue.EyevueWifiTransport
+import com.fersaiyan.cyanbridge.devices.memomind.webplugin.WebPluginNetworkPolicy
 import com.fersaiyan.cyanbridge.devices.tunebuds.TuneBudsLocalHotspot
 import com.fersaiyan.cyanbridge.devices.tunebuds.TuneBudsManager
 import com.fersaiyan.cyanbridge.devices.tunebuds.TuneBudsMediaSync
 import com.fersaiyan.cyanbridge.glasses.offlineauth.server.HeyCyanServerAuthClient
 import com.fersaiyan.cyanbridge.glasses.offlineauth.server.HeyCyanServerAuthConfig
+import com.fersaiyan.cyanbridge.integrations.knowledge.KnowledgeImportCoordinator
 import com.fersaiyan.cyanbridge.localagent.memory.LocalAgentMemoryStore
 import com.fersaiyan.cyanbridge.media.VendorAlbumDownloader
 import com.fersaiyan.cyanbridge.media.sync.HeyCyanHotspotSync
+import com.fersaiyan.cyanbridge.ota.isSafeFirmwareFilename
 import com.fersaiyan.cyanbridge.plugins.mentra.MiniappHttpSecurityPolicy
+import com.fersaiyan.cyanbridge.plugins.mentra.MiniappUiSecurityPolicy
 import com.fersaiyan.cyanbridge.shared.platform.HttpRequest
 import com.fersaiyan.cyanbridge.shared.platform.PlatformHttpClient
 import com.fersaiyan.cyanbridge.ui.VersionUpdateChecker
 import com.fersaiyan.cyanbridge.ui.debug.DebugLogSupport
+import com.fersaiyan.cyanbridge.ui.isAllowedCommunityPluginLink
 import com.fersaiyan.cyanbridge.ui.main.TaskerCommandPolicy
 import com.fersaiyan.cyanbridge.ui.nav.AppRoute
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import kotlin.concurrent.thread
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -418,5 +427,124 @@ class AndroidSecurityHardeningTest {
             val content = file.readText()
             assertFalse("FLAG_MUTABLE must not be used in ${file.name}", "FLAG_MUTABLE" in content)
         }
+    }
+
+    @Test
+    fun webPluginAndMiniappUiSecurityPoliciesEnforceCspAndBlockLocalSsrf() {
+        // WebPluginRuntime applies CSP on every package response (including SVG/XML) to block WebSocket exfiltration.
+        val noNetHeaders = WebPluginNetworkPolicy.packageResponseHeaders(network = false, playback = false)
+        val noNetCsp = noNetHeaders["Content-Security-Policy"].orEmpty()
+        assertTrue("connect-src 'self' data: blob:" in noNetCsp)
+        assertTrue("media-src 'none'" in noNetCsp)
+        assertEquals("nosniff", noNetHeaders["X-Content-Type-Options"])
+
+        // MiniappUiWebView restricts connect-src to HTTPS/WSS/self (blocking cleartext ws://localhost).
+        val miniappHeaders = MiniappUiSecurityPolicy.packageResponseHeaders()
+        val miniappCsp = miniappHeaders["Content-Security-Policy"].orEmpty()
+        assertTrue("connect-src 'self' https: wss: data: blob:" in miniappCsp)
+        assertTrue("frame-ancestors 'none'" in miniappCsp)
+
+        // Both WebView external request policies allow public HTTPS and block localhost/private/synthetic origins.
+        assertTrue(WebPluginNetworkPolicy.isAllowedExternalRequest(Uri.parse("https://api.example.com/v1")))
+        assertTrue(MiniappUiSecurityPolicy.isAllowedExternalSubresource(Uri.parse("https://tiles.example.com/1.png")))
+        for (blocked in listOf(
+            "http://api.example.com/v1",
+            "https://localhost:8443/probe",
+            "https://127.0.0.1/probe",
+            "https://192.168.1.1/admin",
+            "https://169.254.169.254/latest",
+            "https://0.1.2.3/probe",
+            "https://[::1]/probe",
+            "https://user:pass@api.example.com/v1",
+            "https://deadbeef.mmplugin.androidplatform.net:8443/x",
+            "https://deadbeef.mentra-miniapp.androidplatform.net/x",
+        )) {
+            assertFalse("WebPlugin must block $blocked", WebPluginNetworkPolicy.isAllowedExternalRequest(Uri.parse(blocked)))
+            assertFalse("MiniappUi must block $blocked", MiniappUiSecurityPolicy.isAllowedExternalSubresource(Uri.parse(blocked)))
+        }
+
+        // MiniappHttpSecurityPolicy blocks extended reserved IPv4 blocks and rejects non-public HTTPS installer URLs.
+        for (reserved in listOf("0.1.2.3", "192.0.0.1", "198.18.0.1", "240.0.0.1")) {
+            assertTrue("Expected $reserved to be disallowed", MiniappHttpSecurityPolicy.isDisallowedAddress(InetAddress.getByName(reserved)))
+        }
+        for (badInstallerUrl in listOf(
+            "http://example.com/miniapp.json",
+            "https://127.0.0.1/icon.png",
+            "https://localhost/icon.png",
+            "https://192.168.1.2/icon.png",
+            "https://user@example.com/icon.png",
+        )) {
+            assertTrue(
+                "Expected $badInstallerUrl to be rejected",
+                runCatching { MiniappHttpSecurityPolicy.validatePublicHttpsUrl(badInstallerUrl) }.isFailure,
+            )
+        }
+    }
+
+    @Test
+    fun communityPluginLinksAndFirmwareFilenamesRejectUnsafeInputs() {
+        assertTrue(isAllowedCommunityPluginLink("https://taskernet.com/shares/?user=1"))
+        assertTrue(isAllowedCommunityPluginLink("http://example.com/plugin"))
+        for (bad in listOf(
+            null,
+            "",
+            "file:///etc/passwd",
+            "content://com.example/secret",
+            "intent://evil/#Intent;end",
+            "tel:+15551234567",
+            "cyanbridge://callback",
+            "javascript:alert(1)",
+        )) {
+            assertFalse("Expected community plugin link '$bad' to be rejected", isAllowedCommunityPluginLink(bad))
+        }
+
+        assertTrue(isSafeFirmwareFilename("V821_1.2.3.swu"))
+        for (badName in listOf("", ".", "..", "../fw.swu", "sub/fw.swu", "sub\\fw.swu", "fw..bin", "fw\u0000.swu")) {
+            assertFalse("Expected firmware filename '$badName' to be rejected", isSafeFirmwareFilename(badName))
+        }
+    }
+
+    @Test
+    fun customFirmwareAndKnowledgeZipImportersEnforceEntryAndCumulativeLimits() {
+        // CustomFirmwareBundleReader rejects ZIP with too many entries.
+        val manyFirmwareEntries = ByteArrayOutputStream().apply {
+            ZipOutputStream(this).use { zip ->
+                repeat(CustomFirmwareBundleReader.MAX_ZIP_ENTRIES + 1) { idx ->
+                    zip.putNextEntry(ZipEntry("f$idx.txt"))
+                    zip.closeEntry()
+                }
+            }
+        }.toByteArray()
+        val fwError = runCatching { CustomFirmwareBundleReader.read("bomb.zip", manyFirmwareEntries) }.exceptionOrNull()
+        assertNotNull(fwError)
+        assertTrue(fwError?.message.orEmpty().contains("too many entries"))
+
+        // KnowledgeImportCoordinator rejects ZIP with too many entries.
+        val manyKnowledgeEntries = ByteArrayOutputStream().apply {
+            ZipOutputStream(this).use { zip ->
+                repeat(KnowledgeImportCoordinator.MAX_ZIP_ENTRIES + 1) { idx ->
+                    zip.putNextEntry(ZipEntry("e$idx.txt"))
+                    zip.closeEntry()
+                }
+            }
+        }.toByteArray()
+        val knowledgeCountErr = runCatching { KnowledgeImportCoordinator.parseZip(manyKnowledgeEntries, null) }.exceptionOrNull()
+        assertNotNull(knowledgeCountErr)
+        assertTrue(knowledgeCountErr?.message.orEmpty().contains("too many entries"))
+
+        // KnowledgeImportCoordinator rejects cumulative uncompressed bytes > MAX_ZIP_TOTAL_BYTES across entries.
+        val chunk = ByteArray(1024 * 1024) { ' '.code.toByte() }
+        val cumulativeBomb = ByteArrayOutputStream().apply {
+            ZipOutputStream(this).use { zip ->
+                repeat(3) { idx ->
+                    zip.putNextEntry(ZipEntry("chat_$idx.json"))
+                    repeat(25) { zip.write(chunk) } // 25 MB each * 3 = 75 MB > 64 MB cumulative cap
+                    zip.closeEntry()
+                }
+            }
+        }.toByteArray()
+        val knowledgeSizeErr = runCatching { KnowledgeImportCoordinator.parseZip(cumulativeBomb, null) }.exceptionOrNull()
+        assertNotNull(knowledgeSizeErr)
+        assertTrue(knowledgeSizeErr?.message.orEmpty().contains("too large"))
     }
 }

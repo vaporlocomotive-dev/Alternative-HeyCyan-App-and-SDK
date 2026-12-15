@@ -106,8 +106,11 @@ internal object OralLesionModelInstaller {
                         coroutineContext.ensureActive()
                         val count = input.read(buffer)
                         if (count < 0) break
-                        output.write(buffer, 0, count)
                         written += count
+                        check(written <= model.sizeBytes) {
+                            "Downloaded model exceeded expected size (${model.sizeBytes} bytes)"
+                        }
+                        output.write(buffer, 0, count)
                         val now = percent(written, model.sizeBytes)
                         if (now != lastPercent) {
                             lastPercent = now

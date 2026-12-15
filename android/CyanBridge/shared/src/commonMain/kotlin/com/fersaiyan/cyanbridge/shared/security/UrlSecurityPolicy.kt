@@ -40,7 +40,7 @@ object UrlSecurityPolicy {
             (octets[0] == 192 && octets[1] == 168)
     }
 
-    internal fun parseIpv4Octets(raw: String?): IntArray? {
+    fun parseIpv4Octets(raw: String?): IntArray? {
         val value = raw?.trim().orEmpty()
         val parts = value.split('.')
         if (parts.size != 4) return null

@@ -340,7 +340,7 @@ class IosPluginsRuntime(
         center.removePendingNotificationRequestsWithIdentifiers(due.map(::notificationId))
         scope.launch {
             due.forEach { reminder ->
-                PlatformLogger.i(TAG, "Reminder due: ${reminder.title}")
+                PlatformLogger.i(TAG, "Reminder due: chars=${reminder.title.length}")
                 showOnGlasses(getString(Res.string.plugin_remind_me_name), reminder.title)
                 speak(getString(Res.string.plugin_remind_me_spoken_reminder, reminder.title))
             }

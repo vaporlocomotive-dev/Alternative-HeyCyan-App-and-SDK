@@ -76,6 +76,10 @@ internal class MentraRtmpIngest(
                     if (active.get()) Log.w(TAG, "Ingest accept failed: ${error.message}")
                     break
                 }
+                if (connections.size >= MAX_CONNECTIONS) {
+                    runCatching { socket.close() }
+                    continue
+                }
                 connections += socket
                 thread("publisher") { serve(socket) }
             }
@@ -212,6 +216,7 @@ internal class MentraRtmpIngest(
         const val TAG = "MentraLiveStream"
         const val DEFAULT_PORT = 1935
         private const val BACKLOG = 4
+        private const val MAX_CONNECTIONS = 16
         private const val READ_TIMEOUT_MS = 15_000
         private const val READ_BUFFER_BYTES = 64 * 1024
     }
@@ -280,6 +285,10 @@ internal class LoopbackTsServer(private val token: String) {
                     listener.accept()
                 } catch (error: IOException) {
                     break
+                }
+                if (viewers.size >= MAX_VIEWERS) {
+                    runCatching { socket.close() }
+                    continue
                 }
                 Thread({ serve(socket) }, "MentraTs-viewer").apply { isDaemon = true }.start()
             }
@@ -391,5 +400,6 @@ internal class LoopbackTsServer(private val token: String) {
         const val MAX_VIEWER_QUEUE_BYTES = 4 * 1024 * 1024
         const val MAX_GOP_CACHE_BYTES = 6 * 1024 * 1024
         const val MAX_REQUEST_BYTES = 8 * 1024
+        const val MAX_VIEWERS = 16
     }
 }

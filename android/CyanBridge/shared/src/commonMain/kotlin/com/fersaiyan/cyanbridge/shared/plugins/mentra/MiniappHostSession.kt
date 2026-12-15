@@ -80,6 +80,7 @@ class MiniappHostSession(
 
     /** The SDK's `__bridge.send` payload. */
     fun onBackgroundMessage(raw: String) {
+        if (raw.length > MAX_BACKGROUND_MESSAGE_CHARS) return
         val envelope = runCatching { Json.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return
         val payload = envelope["payload"] as? JsonObject ?: return
         val requestId = (envelope["requestId"] as? JsonPrimitive)?.takeIf { it.isString }?.content
@@ -551,5 +552,6 @@ class MiniappHostSession(
         const val PERMISSION_DENIED = "PERMISSION_DENIED"
         const val MAX_HELD_UI_FRAMES = 128
         const val MAX_SPEAK_CHARS = 4_000
+        const val MAX_BACKGROUND_MESSAGE_CHARS = 1024 * 1024
     }
 }

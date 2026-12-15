@@ -594,7 +594,21 @@ internal class OtaCoordinator(
         val stagingFile = File(otaDir, ".${outputFile.name}.partial")
         try {
             activity.contentResolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(stagingFile).use { output -> input.copyTo(output) }
+                FileOutputStream(stagingFile).use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    var copied = 0L
+                    val maxPersonalBytes = 128L * 1024L * 1024L
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        copied += read
+                        if (copied > maxPersonalBytes) {
+                            throw IllegalArgumentException("The selected firmware file is larger than 128 MB")
+                        }
+                        output.write(buffer, 0, read)
+                    }
+                    output.flush()
+                }
             } ?: throw IllegalArgumentException("The selected document cannot be read")
 
             if (stagingFile.length() <= 0L) {

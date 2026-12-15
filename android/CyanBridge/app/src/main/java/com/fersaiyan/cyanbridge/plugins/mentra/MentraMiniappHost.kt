@@ -360,10 +360,24 @@ internal object MiniappHttpSecurityPolicy {
     const val MAX_REDIRECTS = 5
 
     fun isDisallowedHost(host: String): Boolean {
-        val lower = host.trim().lowercase().trimEnd('.')
+        val raw = host.trim().lowercase().trimEnd('.')
+        if (raw.isEmpty()) return true
+        val lower = if (raw.startsWith("[") && raw.endsWith("]") && raw.length > 2) raw.substring(1, raw.length - 1) else raw
         if (lower.isEmpty()) return true
         if (lower == "localhost" || lower.endsWith(".localhost") || lower.endsWith(".local")) return true
+        if (lower == "mmplugin.androidplatform.net" || lower.endsWith(".mmplugin.androidplatform.net")) return true
+        if (lower == "mentra-miniapp.androidplatform.net" || lower.endsWith(".mentra-miniapp.androidplatform.net")) return true
         if (UrlSecurityPolicy.isRfc1918PrivateIpv4(lower)) return true
+        // Catch IPv4 literals (loopback, 0.0.0.0/8, link-local, CGNAT, reserved) and IPv6 literals without DNS.
+        val octets = UrlSecurityPolicy.parseIpv4Octets(lower)
+        if (octets != null) {
+            val addr = runCatching { InetAddress.getByAddress(byteArrayOf(octets[0].toByte(), octets[1].toByte(), octets[2].toByte(), octets[3].toByte())) }.getOrNull()
+            if (addr == null || isDisallowedAddress(addr)) return true
+        }
+        if (':' in lower) {
+            val addr = runCatching { InetAddress.getByName(lower) }.getOrNull()
+            if (addr == null || isDisallowedAddress(addr)) return true
+        }
         return false
     }
 
@@ -377,8 +391,21 @@ internal object MiniappHttpSecurityPolicy {
             return true
         }
         val bytes = address.address
-        // Carrier-grade NAT 100.64.0.0/10
-        if (bytes.size == 4 && (bytes[0].toInt() and 0xFF) == 100 && (bytes[1].toInt() and 0xC0) == 64) return true
+        if (bytes.size == 4) {
+            val b0 = bytes[0].toInt() and 0xFF
+            val b1 = bytes[1].toInt() and 0xFF
+            val b2 = bytes[2].toInt() and 0xFF
+            // "This network" 0.0.0.0/8
+            if (b0 == 0) return true
+            // Carrier-grade NAT 100.64.0.0/10
+            if (b0 == 100 && (b1 and 0xC0) == 64) return true
+            // IETF protocol assignments 192.0.0.0/24
+            if (b0 == 192 && b1 == 0 && b2 == 0) return true
+            // Benchmarking 198.18.0.0/15
+            if (b0 == 198 && (b1 and 0xFE) == 18) return true
+            // Reserved / broadcast 240.0.0.0/4
+            if ((b0 and 0xF0) == 0xF0) return true
+        }
         // IPv6 Unique Local Address fc00::/7
         if (bytes.size == 16 && (bytes[0].toInt() and 0xFE) == 0xFC) return true
         return false
@@ -398,6 +425,18 @@ internal object MiniappHttpSecurityPolicy {
         }
         if (resolved.isEmpty() || resolved.any(::isDisallowedAddress)) {
             throw MiniappException("Blocked local/private network address")
+        }
+        return url
+    }
+
+    /** Public HTTPS URL only (used by MiniappInstaller for manifests, bundles, icons, and redirects). */
+    fun validatePublicHttpsUrl(rawUrl: String): URL {
+        if (!UrlSecurityPolicy.isHttpsUrl(rawUrl)) {
+            throw MiniappException("Only https:// URLs are fetched")
+        }
+        val url = validateRequestUrl(rawUrl)
+        if (com.fersaiyan.cyanbridge.shared.plugins.mentra.MiniappSource.registrableDomain(url.host.orEmpty()) == null) {
+            throw MiniappException("Only public domain names are allowed")
         }
         return url
     }

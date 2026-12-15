@@ -293,7 +293,7 @@ internal object IosWebSearch {
             ).also {
                 PlatformLogger.i(
                     TAG,
-                    "engine=$engine query='${query.take(80)}' answer=${it.answer != null} infoBox=${it.infoBox != null} " +
+                    "engine=$engine queryChars=${query.length} answer=${it.answer != null} infoBox=${it.infoBox != null} " +
                         "snippets=${it.snippets.size} failure=${it.failure} ${loadError.orEmpty()} ms=${it.elapsedMs}",
                 )
             }

@@ -360,8 +360,12 @@ class CommunityPluginsDestination : NavScreen() {
             return
         }
         val link = plugin.taskerNetLink ?: plugin.downloadUrl ?: return
+        if (!isAllowedCommunityPluginLink(link)) {
+            Toast.makeText(this, "Could not open ${plugin.title}", Toast.LENGTH_SHORT).show()
+            return
+        }
         runCatching {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)))
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link.trim())))
         }.onFailure {
             Toast.makeText(this, "Could not open ${plugin.title}", Toast.LENGTH_SHORT).show()
         }
@@ -668,11 +672,32 @@ private class AndroidCommunityPluginsPlatform(private val context: Context) : Co
             if (connection.responseCode != java.net.HttpURLConnection.HTTP_OK) {
                 error("HTTP ${connection.responseCode}")
             }
-            CommunityPluginCatalogParser.parse(connection.inputStream.bufferedReader().use { it.readText() })
+            CommunityPluginCatalogParser.parse(readBoundedCatalogUtf8(connection.inputStream, MAX_CATALOG_BYTES))
         } finally {
             connection.disconnect()
         }
     }
 
     override fun showMessage(message: UiMessage) = context.showToast(message)
+
+    private companion object {
+        const val MAX_CATALOG_BYTES = 2 * 1024 * 1024
+    }
+}
+
+internal fun isAllowedCommunityPluginLink(link: String?): Boolean =
+    com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isHttpOrHttpsUrl(link)
+
+private fun readBoundedCatalogUtf8(input: java.io.InputStream, maxBytes: Int): String {
+    val out = java.io.ByteArrayOutputStream()
+    val buffer = ByteArray(16 * 1024)
+    input.use { stream ->
+        while (true) {
+            val read = stream.read(buffer)
+            if (read < 0) break
+            if (out.size() + read > maxBytes) error("Community plugin catalog exceeds $maxBytes bytes")
+            out.write(buffer, 0, read)
+        }
+    }
+    return out.toString(Charsets.UTF_8.name())
 }

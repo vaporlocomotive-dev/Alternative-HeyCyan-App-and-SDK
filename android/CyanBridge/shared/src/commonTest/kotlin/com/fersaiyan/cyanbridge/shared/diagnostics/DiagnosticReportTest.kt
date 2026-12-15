@@ -207,4 +207,11 @@ class DiagnosticReportTest {
         assertTrue(report.preview.startsWith("Sent to CyanBridge support (cyanbridgelabs.com)"))
         assertTrue("Your note: Sync stopped" in report.preview)
     }
+
+    @Test
+    fun redactorStripsReminderDueContent() {
+        val redacted = DiagnosticRedactor.redactText("IosPlugins: Reminder due: Pick up prescription at 5pm")
+        assertFalse("prescription" in redacted)
+        assertTrue("Reminder due: <27 chars>" in redacted)
+    }
 }

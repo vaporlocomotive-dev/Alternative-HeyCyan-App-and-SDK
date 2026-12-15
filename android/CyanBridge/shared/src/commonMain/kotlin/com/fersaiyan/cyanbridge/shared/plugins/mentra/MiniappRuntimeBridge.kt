@@ -3,6 +3,8 @@ package com.fersaiyan.cyanbridge.shared.plugins.mentra
 import com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -53,8 +55,14 @@ class MiniappRuntimeBridge(
     var polyfillReady = false
         private set
 
+    private val fetchLock = SynchronizedObject()
+    private var inFlightFetches = 0
+
     /** Returns the JSON result for synchronous routes, or null. Throws [MiniappDispatchException]. */
     fun dispatch(iface: String, method: String, argsJson: String): String? {
+        if (argsJson.length > MAX_DISPATCH_ARGS_CHARS) {
+            throw MiniappDispatchException("PAYLOAD_TOO_LARGE", "Dispatch payload exceeds $MAX_DISPATCH_ARGS_CHARS characters")
+        }
         val parsed = runCatching { Json.parseToJsonElement(argsJson) }.getOrNull()
             ?: throw MiniappDispatchException("INVALID_ARGS", "argsJson is not JSON")
         // One-shots pass `[a1, …]`; requests pass `{"args": […], "reqId": "N"}`.
@@ -142,6 +150,18 @@ class MiniappRuntimeBridge(
             respondError(reqId, "PAYLOAD_TOO_LARGE", "Request body is too large")
             return
         }
+        val admitted = synchronized(fetchLock) {
+            if (inFlightFetches >= MAX_IN_FLIGHT_FETCHES) {
+                false
+            } else {
+                inFlightFetches++
+                true
+            }
+        }
+        if (!admitted) {
+            respondError(reqId, "RATE_LIMITED", "Too many concurrent fetch requests")
+            return
+        }
         val request = MiniappHttpRequest(url, method, headers, body)
         scope.launch {
             val response = try {
@@ -151,6 +171,8 @@ class MiniappRuntimeBridge(
             } catch (error: Exception) {
                 respondError(reqId, "NETWORK", error.message ?: "network error")
                 return@launch
+            } finally {
+                synchronized(fetchLock) { inFlightFetches = (inFlightFetches - 1).coerceAtLeast(0) }
             }
             deliver(buildJsonObject {
                 put("kind", "response")
@@ -183,6 +205,8 @@ class MiniappRuntimeBridge(
 
     companion object {
         const val MAX_RANDOM_BYTES = 1024 * 1024
+        const val MAX_DISPATCH_ARGS_CHARS = 4 * 1024 * 1024
+        const val MAX_IN_FLIGHT_FETCHES = 8
         const val MAX_FETCH_BYTES = 10 * 1024 * 1024
         const val MAX_FETCH_REQUEST_BYTES = 2 * 1024 * 1024
         const val MAX_FETCH_URL_CHARS = 8_192

@@ -63,8 +63,13 @@ object WalkingAidModelInstaller {
                     while (true) {
                         val count = input.read(buffer)
                         if (count <= 0) break
-                        output.write(buffer, 0, count)
                         downloadedBytes += count
+                        if (expectedBytes > 0L) {
+                            check(downloadedBytes <= expectedBytes) {
+                                "Downloaded ${entry.displayName} exceeded expected size ($expectedBytes bytes)"
+                            }
+                        }
+                        output.write(buffer, 0, count)
                         onProgress(WalkingAidModelDownloadProgress(downloadedBytes, totalBytes))
                     }
                     output.flush()

@@ -61,6 +61,9 @@ object DiagnosticRedactor {
         Rule(Regex("""(?i)\b(Notification\s*\([^)\n]{1,80}\):\s*)(?!<\d+ chars>)([^\s\n][^\n]*)""")) { m ->
             "${m.groupValues[1]}<${m.groupValues[2].length} chars>"
         },
+        Rule(Regex("""(?i)\b(Reminder\s+due:\s*)(?!<\d+ chars>|chars=\d+)([^\s\n][^\n]*)""")) { m ->
+            "${m.groupValues[1]}<${m.groupValues[2].length} chars>"
+        },
         // Content-bearing key/value pairs, quoted or to the end of the line.
         Rule(Regex("""(?i)\b($CONTENT_KEYS)(\s*[=:]\s*)"([^"\n]*)"""")) { m ->
             "${m.groupValues[1]}${m.groupValues[2]}<${m.groupValues[3].length} chars>"

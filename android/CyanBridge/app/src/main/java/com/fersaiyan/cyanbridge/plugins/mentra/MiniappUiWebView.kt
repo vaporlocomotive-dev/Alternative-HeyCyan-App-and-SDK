@@ -138,7 +138,7 @@ class MiniappUiWebView(
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
             val url = request.url
             if (isMiniappOrigin(url)) return servePackage(request)
-            if (url.scheme.equals("https", ignoreCase = true) && !url.host.isNullOrBlank()) return null
+            if (MiniappUiSecurityPolicy.isAllowedExternalSubresource(url)) return null
             return response(403, ByteArray(0))
         }
 
@@ -187,14 +187,7 @@ class MiniappUiWebView(
         val path = Uri.decode(request.url.encodedPath.orEmpty()).removePrefix("/").ifEmpty { app.manifest.uiEntry.orEmpty() }
         val file = store.payloadFile(app, path) ?: return response(404, ByteArray(0))
         val mime = mimeType(path)
-        val headers = mutableMapOf(
-            "Cache-Control" to "no-store",
-            "X-Content-Type-Options" to "nosniff",
-            "Referrer-Policy" to "no-referrer",
-        )
-        if (mime == "text/html") {
-            headers["Content-Security-Policy"] = "form-action 'none'; base-uri 'self'; frame-ancestors 'none'"
-        }
+        val headers = MiniappUiSecurityPolicy.packageResponseHeaders()
         val textual = mime.startsWith("text/") || mime.endsWith("javascript") || mime.endsWith("json") || mime.endsWith("svg+xml")
         return WebResourceResponse(mime, if (textual) "utf-8" else null, 200, "OK", headers, file.inputStream())
     }
@@ -234,5 +227,32 @@ class MiniappUiWebView(
             "txt", "md" -> "text/plain"
             else -> "application/octet-stream"
         }
+    }
+}
+
+/** CSP and subresource SSRF policy for Mentra miniapp UI WebViews. */
+internal object MiniappUiSecurityPolicy {
+    /**
+     * Blocks cleartext http: and ws: WebSockets (which Android WebView does not pass to
+     * shouldInterceptRequest) across every served document including HTML and SVG.
+     */
+    const val CONTENT_SECURITY_POLICY =
+        "default-src 'self' https: data: blob: 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'; " +
+            "connect-src 'self' https: wss: data: blob:; " +
+            "form-action 'none'; base-uri 'self'; frame-ancestors 'none'"
+
+    fun packageResponseHeaders(): Map<String, String> = mapOf(
+        "Cache-Control" to "no-store",
+        "X-Content-Type-Options" to "nosniff",
+        "Referrer-Policy" to "no-referrer",
+        "Content-Security-Policy" to CONTENT_SECURITY_POLICY,
+    )
+
+    fun isAllowedExternalSubresource(uri: Uri?): Boolean {
+        val raw = uri?.toString() ?: return false
+        if (!UrlSecurityPolicy.isHttpsUrl(raw)) return false
+        val host = uri.host?.trim()?.lowercase()?.trimEnd('.').orEmpty()
+        if (host.isEmpty()) return false
+        return !MiniappHttpSecurityPolicy.isDisallowedHost(host)
     }
 }

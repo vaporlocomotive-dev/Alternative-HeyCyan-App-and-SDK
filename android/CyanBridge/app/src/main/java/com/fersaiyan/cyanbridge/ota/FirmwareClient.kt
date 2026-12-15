@@ -69,11 +69,9 @@ data class InstalledFirmwareVersions(
 
 internal fun isSha256Hex(value: String): Boolean = value.matches(Regex("[a-fA-F0-9]{64}"))
 
-/** A bare file name from the server: no path separators, nothing that resolves elsewhere. */
+/** A bare file name from the server: no path separators, dot segments, control chars, or traversal. */
 internal fun isSafeFirmwareFilename(filename: String): Boolean =
-    filename.isNotBlank() &&
-        !filename.contains('/') &&
-        !filename.contains('\\') &&
+    com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isSafeFilename(filename) &&
         File(filename).name == filename
 
 internal fun firmwareSha256Hex(file: File): String {
@@ -236,7 +234,7 @@ class FirmwareClient(
             Log.e(TAG, "[2/5] FAIL: No API token available. User not signed in.")
             return FirmwareResult.Error("No API token available. Please sign in to your CyanBridge account.")
         }
-        Log.i(TAG, "[2/5] API token present (email: ${accountEmail.ifBlank { "(none)" }})")
+        Log.i(TAG, "[2/5] API token present (accountConfigured=${accountEmail.isNotBlank()})")
 
         // The source picker requires a local acknowledgement before this method is
         // reached. Record the corresponding versioned server acknowledgement before
@@ -515,10 +513,8 @@ class FirmwareClient(
         }
     }
 
-    private fun isHttpsRelayUrl(url: String): Boolean {
-        val uri = Uri.parse(url)
-        return uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank()
-    }
+    private fun isHttpsRelayUrl(url: String): Boolean =
+        com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isHttpsUrl(url)
 
     private fun gateOrError(statusCode: Int, body: String, fallback: String): FirmwareResult {
         val json = runCatching { JSONObject(body) }.getOrDefault(JSONObject())
@@ -611,8 +607,12 @@ class FirmwareClient(
                         val read = input.read(buf)
                         if (read == -1) break
                         if (read == 0) continue
-                        output.write(buf, 0, read)
                         totalRead += read
+                        if (totalRead > expectedSizeBytes) {
+                            Log.e(TAG, "Firmware download exceeded expected size ($expectedSizeBytes bytes); aborting")
+                            return null
+                        }
+                        output.write(buf, 0, read)
 
                         // Log progress every 2 seconds
                         val now = System.currentTimeMillis()

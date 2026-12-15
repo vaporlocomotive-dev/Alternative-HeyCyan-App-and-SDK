@@ -266,6 +266,50 @@ class MiniappHostSessionTest {
         h.send("""{"type":"miniapp_open_url","url":"https://example.com/ok"}""", "o2")
         assertEquals("miniapp_request_result", h.last().type)
         assertEquals("true", h.last()["ok"]!!.jsonPrimitive.content)
+
+        // Oversized dispatch arguments are refused before JSON parsing.
+        val oversizedDispatch = runCatching {
+            bridge.dispatch("localStorage", "setItem", "a".repeat(MiniappRuntimeBridge.MAX_DISPATCH_ARGS_CHARS + 1))
+        }.exceptionOrNull()
+        assertTrue(oversizedDispatch is MiniappDispatchException && oversizedDispatch.code == "PAYLOAD_TOO_LARGE")
+
+        // Oversized background envelopes are dropped before JSON parsing.
+        val beforeBg = h.background.size
+        h.session.onBackgroundMessage("x".repeat(MiniappHostSession.MAX_BACKGROUND_MESSAGE_CHARS + 1))
+        assertEquals(beforeBg, h.background.size)
+    }
+
+    @Test
+    fun runtimeBridgeCapsConcurrentInFlightFetches() {
+        val h = Harness()
+        val delivered = mutableListOf<String>()
+        val gates = mutableListOf<kotlinx.coroutines.CompletableDeferred<MiniappHttpResponse>>()
+        val bridge = MiniappRuntimeBridge(
+            h.session,
+            MiniappKeyValueStore(null) {},
+            object : MiniappRuntimePlatform {
+                override fun randomBytes(count: Int) = ByteArray(count)
+                override suspend fun http(request: MiniappHttpRequest): MiniappHttpResponse {
+                    val gate = kotlinx.coroutines.CompletableDeferred<MiniappHttpResponse>()
+                    gates += gate
+                    return gate.await()
+                }
+            },
+            CoroutineScope(Dispatchers.Unconfined),
+            delivered::add,
+        )
+        repeat(MiniappRuntimeBridge.MAX_IN_FLIGHT_FETCHES) { idx ->
+            bridge.dispatch("fetch", "request", """{"args":[{"url":"https://example.com/$idx","method":"GET"}],"reqId":"r$idx"}""")
+        }
+        assertEquals(MiniappRuntimeBridge.MAX_IN_FLIGHT_FETCHES, gates.size)
+        // One more exceeds the concurrency cap immediately.
+        bridge.dispatch("fetch", "request", """{"args":[{"url":"https://example.com/overflow","method":"GET"}],"reqId":"rOver"}""")
+        assertTrue(delivered.last().contains("RATE_LIMITED"))
+        // Completing one frees a slot for subsequent fetches.
+        gates.first().complete(MiniappHttpResponse(200, "OK", emptyMap(), byteArrayOf()))
+        bridge.dispatch("fetch", "request", """{"args":[{"url":"https://example.com/after","method":"GET"}],"reqId":"rAfter"}""")
+        assertEquals(MiniappRuntimeBridge.MAX_IN_FLIGHT_FETCHES + 1, gates.size)
+        gates.drop(1).forEach { it.complete(MiniappHttpResponse(200, "OK", emptyMap(), byteArrayOf())) }
     }
 
     private fun kotlinx.serialization.json.JsonPrimitive.contentOrNullValue(): String? = if (this is kotlinx.serialization.json.JsonNull) null else content
