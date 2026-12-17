@@ -100,6 +100,22 @@ class UrlSecurityPolicyTest {
                 allowCrossOriginHttps = true,
             ),
         )
+        for (ssrfTarget in listOf(
+            "https://127.0.0.1/secret",
+            "https://localhost/secret",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://192.168.1.1/admin",
+            "https://[::1]/secret",
+        )) {
+            assertFalse(
+                UrlSecurityPolicy.isSafeRedirectTarget(
+                    "https://huggingface.co/org/model.gguf",
+                    ssrfTarget,
+                    allowCrossOriginHttps = true,
+                ),
+                "Expected CDN redirect to $ssrfTarget to be refused",
+            )
+        }
     }
 
     @Test

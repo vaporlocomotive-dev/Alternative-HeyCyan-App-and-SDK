@@ -71,7 +71,16 @@ class IosSecurityHardeningTest {
         delegate.URLSession(NSURLSession.sharedSession, task2, response, downgrade) { downgradeResult = it }
         assertNull(downgradeResult, "HTTPS -> HTTP downgrade redirect must be refused")
 
-        // 3. Same-origin HTTPS redirect preserves request.
+        // 3. Cross-origin HTTPS redirect to loopback or link-local metadata IP is refused.
+        for (ssrfUrl in listOf("https://127.0.0.1/secret", "https://169.254.169.254/latest/meta-data/")) {
+            val ssrfRequest = NSMutableURLRequest(NSURL(string = ssrfUrl))
+            val ssrfTask = NSURLSession.sharedSession.dataTaskWithRequest(ssrfRequest)
+            var ssrfResult: NSURLRequest? = ssrfRequest
+            delegate.URLSession(NSURLSession.sharedSession, ssrfTask, response, ssrfRequest) { ssrfResult = it }
+            assertNull(ssrfResult, "Cross-origin CDN redirect to $ssrfUrl must be refused")
+        }
+
+        // 4. Same-origin HTTPS redirect preserves request.
         val sameOrigin = NSMutableURLRequest(NSURL(string = "https://huggingface.co/org/model/resolve/v2/model.litertlm")).apply {
             setValue("Bearer hf_secret", forHTTPHeaderField = "Authorization")
         }

@@ -438,7 +438,7 @@ internal class IosProSpokenBrain(
         if (firstDelta) IosQuestionLatency.mark(QuestionLatencyStage.FIRST_TOKEN)
         val elapsed = clock() - started
         result.onSuccess { reply ->
-            PlatformLogger.i(TAG, "Pro $kind reply in $elapsed ms (${reply.length} chars): ${reply.take(160).replace('\n', ' ')}")
+            PlatformLogger.i(TAG, "Pro $kind reply in $elapsed ms (${reply.length} chars)")
             return Outcome.Reply(reply.trim())
         }
         val error = result.exceptionOrNull()
@@ -633,7 +633,7 @@ internal class IosLocalSpokenBrain(
         }
         val question = transcripts[audioPath] ?: transcribe(audioPath)?.also { transcripts[audioPath] = it }
             ?: throw IllegalStateException("${model.name} cannot hear audio and the recording could not be transcribed")
-        PlatformLogger.i(TAG, "On-device $kind from the transcript: $question")
+        PlatformLogger.i(TAG, "On-device $kind from the transcript (${question.length} chars)")
         return model.generate(system, "$clock\nTheir question, transcribed from their voice: $question", null, image, imageNote, maxTokens, tokens)
     }
 
@@ -690,7 +690,7 @@ internal class IosSpokenActions(
     override suspend fun searchWeb(query: String): WebSearchOutcome {
         val started = platformElapsedRealtimeMillis()
         weather?.invoke(query)?.let { local ->
-            PlatformLogger.i(TAG, "[search] \"$query\": answered with the phone's weather (MET Norway)")
+            PlatformLogger.i(TAG, "[search] queryChars=${query.length}: answered with the phone's weather (MET Norway)")
             turn.chatAnswer = local.chatText
             // Read out as is: the sentence is already in the app language (WebAnswerPolicy: fromGoogle).
             return WebSearchOutcome(
@@ -730,7 +730,7 @@ internal class IosSpokenActions(
                 )
             }
         }
-        PlatformLogger.i(TAG, "[search] \"$query\": no web search here (background or no window); the model answers from what it knows")
+        PlatformLogger.i(TAG, "[search] queryChars=${query.length}: no web search here (background or no window); the model answers from what it knows")
         return WebSearchOutcome(
             engine = NO_WEB_ENGINE,
             fromGoogle = false,
@@ -745,7 +745,7 @@ internal class IosSpokenActions(
     }
 
     override fun startPhoneTask(goal: String) {
-        PlatformLogger.i(TAG, "[phone] \"$goal\": phone tasks are not available on iOS")
+        PlatformLogger.i(TAG, "[phone] goalChars=${goal.length}: phone tasks are not available on iOS")
         say(texts.phoneUnavailable)
     }
 

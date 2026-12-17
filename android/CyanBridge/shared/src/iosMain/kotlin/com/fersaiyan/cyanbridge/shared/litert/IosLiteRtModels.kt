@@ -121,8 +121,8 @@ class IosLiteRtModelInstaller(private val directory: String = defaultDirectory()
 
     override suspend fun install(file: LiteRtModelFile): String {
         installedPath(file)?.let { return it }
-        require(com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isHttpsUrl(file.url)) {
-            "Refusing non-HTTPS LiteRT model URL"
+        require(com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isPublicHttpsUrl(file.url)) {
+            "Refusing non-public or non-HTTPS LiteRT model URL"
         }
         val destination = pathOf(file)
         val url = NSURL.URLWithString(file.url) ?: error("bad URL ${file.url}")

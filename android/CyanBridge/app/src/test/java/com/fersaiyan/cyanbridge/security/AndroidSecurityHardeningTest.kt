@@ -628,4 +628,109 @@ class AndroidSecurityHardeningTest {
         val oversized = java.io.ByteArrayInputStream(ByteArray(128))
         assertNotNull(runCatching { com.fersaiyan.cyanbridge.media.sync.GlassesMediaLibrary.readAllBytes(oversized, maxBytes = 64) }.exceptionOrNull())
     }
+
+    @Test
+    fun internalAppRouteRequiresAppPrivateTokenAndIsExcludedFromBackups() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+
+        val forgedNoToken = Intent(context, MainActivity::class.java).apply {
+            putExtra(AppRoute.EXTRA_ROUTE, AppRoute.GEMINI_LIVE.name)
+            putExtra(com.fersaiyan.cyanbridge.ai.live.GeminiLiveDestination.EXTRA_AUTO_START, true)
+        }
+        assertNull(AppRoute.from(context, forgedNoToken))
+
+        val forgedBadToken = Intent(context, MainActivity::class.java).apply {
+            putExtra(AppRoute.EXTRA_ROUTE, AppRoute.NOTE_EDITOR.name)
+            putExtra(AppRoute.EXTRA_ROUTE_TOKEN, "00000000000000000000000000000000")
+        }
+        assertNull(AppRoute.from(context, forgedBadToken))
+
+        val legitimate = AppRoute.GEMINI_LIVE.intent(context)
+        assertEquals(AppRoute.GEMINI_LIVE, AppRoute.from(context, legitimate))
+
+        // Token survives process restart (in-memory cache cleared) so notification PendingIntents still open.
+        com.fersaiyan.cyanbridge.ui.nav.InternalRouteAuth.clearCacheForTest()
+        assertEquals(AppRoute.GEMINI_LIVE, AppRoute.from(context, legitimate))
+
+        val backupRules = File("src/main/res/xml/backup_rules.xml").readText()
+        val extractionRules = File("src/main/res/xml/data_extraction_rules.xml").readText()
+        assertTrue(backupRules.contains("internal_route_auth.xml"))
+        assertTrue(extractionRules.contains("internal_route_auth.xml"))
+        assertFalse(
+            com.fersaiyan.cyanbridge.privacy.LocalDataBackupManager.isAllowedBackupPrefsFile(
+                com.fersaiyan.cyanbridge.ui.nav.InternalRouteAuth.PREFS_NAME,
+            ),
+        )
+    }
+
+    @Test
+    fun geminiLiveInitialImagePathRestrictsToAppImageDirectories() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val cachePhoto = File(context.cacheDir, "live_test_photo.jpg").apply { writeBytes(byteArrayOf(1, 2, 3, 4)) }
+        val questionDir = File(context.filesDir, "image-questions").apply { mkdirs() }
+        val questionPhoto = File(questionDir, "q1.jpg").apply { writeBytes(byteArrayOf(5, 6, 7, 8)) }
+        val secretFile = File(context.filesDir, "private_secret.txt").apply { writeText("secret") }
+        val traversalPath = File(questionDir, "../private_secret.txt").path
+
+        try {
+            assertNotNull(
+                com.fersaiyan.cyanbridge.ai.live.GeminiLiveDestination.resolveAllowedInitialImageFile(
+                    context,
+                    cachePhoto.path,
+                ),
+            )
+            assertNotNull(
+                com.fersaiyan.cyanbridge.ai.live.GeminiLiveDestination.resolveAllowedInitialImageFile(
+                    context,
+                    questionPhoto.path,
+                ),
+            )
+            assertNull(
+                com.fersaiyan.cyanbridge.ai.live.GeminiLiveDestination.resolveAllowedInitialImageFile(
+                    context,
+                    secretFile.path,
+                ),
+            )
+            assertNull(
+                com.fersaiyan.cyanbridge.ai.live.GeminiLiveDestination.resolveAllowedInitialImageFile(
+                    context,
+                    traversalPath,
+                ),
+            )
+        } finally {
+            cachePhoto.delete()
+            questionPhoto.delete()
+            secretFile.delete()
+        }
+    }
+
+    @Test
+    fun safObsidianNotesRejectFileUrisAndTaskerDownloadsRejectPrivateHosts() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        assertTrue(
+            com.fersaiyan.cyanbridge.integrations.knowledge.SafKnowledgeRepository.isAllowedDocumentUri(
+                Uri.parse("content://com.android.externalstorage.documents/document/primary%3AVault%2Fnote.md"),
+            ),
+        )
+        assertFalse(
+            com.fersaiyan.cyanbridge.integrations.knowledge.SafKnowledgeRepository.isAllowedDocumentUri(
+                Uri.parse("file:///data/user/0/com.fersaiyan.cyanbridge/shared_prefs/internal_route_auth.xml"),
+            ),
+        )
+        assertNotNull(
+            runCatching {
+                com.fersaiyan.cyanbridge.integrations.knowledge.SafKnowledgeRepository.readObsidianNote(
+                    context,
+                    Uri.parse("file:///etc/hosts"),
+                )
+            }.exceptionOrNull(),
+        )
+
+        assertTrue(com.fersaiyan.cyanbridge.ui.isAllowedTaskerProjectUrl("https://taskernet.com/shares/project.prj.xml"))
+        assertFalse(com.fersaiyan.cyanbridge.ui.isAllowedTaskerProjectUrl("http://taskernet.com/shares/project.prj.xml"))
+        assertFalse(com.fersaiyan.cyanbridge.ui.isAllowedTaskerProjectUrl("https://127.0.0.1/project.prj.xml"))
+        assertFalse(com.fersaiyan.cyanbridge.ui.isAllowedTaskerProjectUrl("https://192.168.1.1/project.prj.xml"))
+        assertFalse(com.fersaiyan.cyanbridge.ui.isAllowedTaskerProjectUrl("https://169.254.169.254/latest/meta-data/"))
+        assertFalse(com.fersaiyan.cyanbridge.ui.isAllowedTaskerProjectUrl("https://user:pass@taskernet.com/project.prj.xml"))
+    }
 }

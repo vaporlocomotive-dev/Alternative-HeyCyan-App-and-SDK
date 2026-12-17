@@ -56,6 +56,7 @@ internal class GlassesRtspRelay(
         private const val PORT_RETRY_MS = 50L
         private const val MAX_EARLY_PACKETS = 256
         private const val MAX_VIEWERS = 16
+        private const val CLIENT_PRE_PLAY_TIMEOUT_MS = 15_000
     }
 
     private val active = AtomicBoolean(false)
@@ -97,7 +98,10 @@ internal class GlassesRtspRelay(
         worker("accept") {
             while (active.get()) {
                 try {
-                    val socket = listener.accept().apply { tcpNoDelay = true }
+                    val socket = listener.accept().apply {
+                        tcpNoDelay = true
+                        soTimeout = CLIENT_PRE_PLAY_TIMEOUT_MS
+                    }
                     if (clients.size >= MAX_VIEWERS) {
                         runCatching { socket.close() }
                         continue
@@ -277,6 +281,7 @@ internal class GlassesRtspRelay(
         // very first keyframe already buffered in the upstream socket.
         viewer.reply(message, headers = listOf("Session: ${viewer.session}", "Range: npt=0.000-"))
         viewer.playing = true
+        runCatching { viewer.socket.soTimeout = 0 }
         if (!streaming) {
             streaming = true
             lastVideoPacketAt = System.nanoTime()
@@ -396,11 +401,15 @@ internal class GlassesRtspRelay(
     ) {
         val buffer = ByteArray(65_535)
         val packet = DatagramPacket(buffer, buffer.size)
+        val expectedPeer = control.inetAddress
         var first = true
         try {
             while (active.get() && upstream === control && !datagrams.isClosed) {
                 packet.length = buffer.size
                 datagrams.receive(packet)
+                if (expectedPeer != null && packet.address != expectedPeer) {
+                    continue
+                }
                 if (first) {
                     log("first upstream UDP packet channel=$channel bytes=${packet.length} from ${packet.address?.hostAddress}")
                     first = false
@@ -583,6 +592,7 @@ internal class GlassesRtspRelay(
                     }
                     "PAUSE", "TEARDOWN" -> {
                         viewer.playing = false
+                        runCatching { viewer.socket.soTimeout = CLIENT_PRE_PLAY_TIMEOUT_MS }
                         if (method == "TEARDOWN") {
                             viewer.subscriptions.forEach { it.close() }
                             viewer.subscriptions.clear()

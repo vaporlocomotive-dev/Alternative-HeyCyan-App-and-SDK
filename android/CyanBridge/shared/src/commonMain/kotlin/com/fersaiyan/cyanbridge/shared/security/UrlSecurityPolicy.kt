@@ -115,7 +115,7 @@ object UrlSecurityPolicy {
         if (from.hasUserInfo || to.hasUserInfo) return false
         if (from.scheme == "https" && to.scheme != "https") return false
         if (allowCrossOriginHttps) {
-            return to.scheme == "https"
+            return to.scheme == "https" && !isDisallowedLocalOrPrivateHost(to.host)
         }
         return from.scheme == to.scheme && from.host == to.host && from.port == to.port
     }

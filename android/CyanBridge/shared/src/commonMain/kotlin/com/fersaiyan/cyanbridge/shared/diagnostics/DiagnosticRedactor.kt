@@ -55,6 +55,9 @@ object DiagnosticRedactor {
         Rule(Regex("""(?i)\b(Walking Aid frame described by the AI provider:\s*)(?!<\d+ chars>)([^\s\n][^\n]*)""")) { m ->
             "${m.groupValues[1]}<${m.groupValues[2].length} chars>"
         },
+        Rule(Regex("""(?i)\b(On-device\s+[^\n:]{1,60}\s+from the transcript:\s*)(?!<\d+ chars>)([^\s\n][^\n]*)""")) { m ->
+            "${m.groupValues[1]}<${m.groupValues[2].length} chars>"
+        },
         Rule(Regex("""(?i)\b(IosSpeech(?:\s*:\s*|\s+)(?:start|finish)\s*\([^)\n]{0,60}\):\s*)(?!<\d+ chars>)([^\s\n][^\n]*)""")) { m ->
             "${m.groupValues[1]}<${m.groupValues[2].length} chars>"
         },

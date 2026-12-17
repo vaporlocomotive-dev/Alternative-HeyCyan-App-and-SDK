@@ -125,7 +125,7 @@ internal object IosRemoteOpenAiClient {
             images = listOfNotNull(image?.let { bytes -> { OpenAiCompatible.EncodedAttachment(Base64.encode(bytes), imageMimeType) } }),
         )
         val url = OpenAiCompatible.chatCompletionsUrl(baseUrl)
-        PlatformLogger.i(TAG, "chat -> $url model=${IosRemoteModelSettings.model} image=${image != null}")
+        PlatformLogger.i(TAG, "chat -> remote server model=${IosRemoteModelSettings.model} image=${image != null}")
         val response = httpClient.post(
             url,
             payload.toString(),

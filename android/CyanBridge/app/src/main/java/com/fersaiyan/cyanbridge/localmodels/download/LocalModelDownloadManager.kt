@@ -36,8 +36,20 @@ class LocalModelDownloadManager(
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(5, TimeUnit.MINUTES)
         .writeTimeout(30, TimeUnit.SECONDS)
-        // Allow HTTPS CDN redirects (OkHttp strips Authorization cross-host), but never downgrade to HTTP.
+        // Allow HTTPS CDN redirects (OkHttp strips Authorization cross-host), never downgrade to HTTP,
+        // and refuse redirects to loopback/private/link-local hosts.
         .followSslRedirects(false)
+        .addNetworkInterceptor { chain ->
+            val request = chain.request()
+            if (!UrlSecurityPolicy.isPublicHttpsUrl(request.url.toString())) {
+                throw java.io.IOException("Blocked non-public or non-HTTPS model download hop")
+            }
+            val remote = chain.connection()?.socket()?.inetAddress
+            if (remote != null && com.fersaiyan.cyanbridge.plugins.mentra.MiniappHttpSecurityPolicy.isDisallowedAddress(remote)) {
+                throw java.io.IOException("Blocked local/private network address during model download")
+            }
+            chain.proceed(request)
+        }
         .build(),
 ) {
     companion object {
@@ -56,7 +68,7 @@ class LocalModelDownloadManager(
     ): InstalledLocalModel = withContext(Dispatchers.IO) {
         require(entry.enabled) { "Model is disabled in catalog" }
         val source = entry.sourceUrl ?: throw IllegalStateException("No direct source URL for this model")
-        require(UrlSecurityPolicy.isHttpsUrl(source)) { "Model download URL must use HTTPS" }
+        require(UrlSecurityPolicy.isPublicHttpsUrl(source)) { "Model download URL must be a public HTTPS URL" }
 
         LocalModelStorageRepository.ensureDirs(context)
         LocalModelStorageRepository.findByCatalogId(context, entry.id)?.let { existing ->

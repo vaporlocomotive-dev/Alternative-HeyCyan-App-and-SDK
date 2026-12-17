@@ -1420,7 +1420,7 @@ object IosLocalModels {
 
     private fun startDownload(entry: LocalModelCatalogEntry, token: String) {
         val source = entry.sourceUrl ?: return
-        if (!UrlSecurityPolicy.isHttpsUrl(source)) return
+        if (!UrlSecurityPolicy.isPublicHttpsUrl(source)) return
         if (!UrlSecurityPolicy.isSafeFilename(entry.expectedFilename)) return
         val url = NSURL.URLWithString(source) ?: return
         val authorization = if (token.isNotBlank() && UrlSecurityPolicy.isHuggingFaceHttpsUrl(source)) "Bearer ${token.trim()}" else ""

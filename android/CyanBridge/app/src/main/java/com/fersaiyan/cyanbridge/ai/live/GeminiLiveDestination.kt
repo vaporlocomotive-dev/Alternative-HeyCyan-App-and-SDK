@@ -112,6 +112,32 @@ class GeminiLiveDestination : NavScreen() {
         const val EXTRA_AUTO_START = "gemini_live_auto_start"
         const val EXTRA_INITIAL_IMAGE_PATH = "gemini_live_initial_image_path"
         const val EXTRA_INITIAL_PROMPT = "gemini_live_initial_prompt"
+        internal const val MAX_INITIAL_IMAGE_BYTES = 16L * 1024L * 1024L
+
+        /**
+         * Restricts initial image paths to regular files inside CyanBridge's own image/cache
+         * directories so arbitrary private app files (shared_prefs, databases, vault) can never be read.
+         */
+        internal fun resolveAllowedInitialImageFile(context: Context, rawPath: String?): File? {
+            val trimmed = rawPath?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            val candidate = runCatching { File(trimmed).canonicalFile }.getOrNull() ?: return null
+            if (!candidate.isFile || !candidate.canRead()) return null
+            val length = candidate.length()
+            if (length <= 0L || length > MAX_INITIAL_IMAGE_BYTES) return null
+            val allowedRoots = listOfNotNull(
+                context.cacheDir,
+                File(context.filesDir, "image-questions"),
+                context.getExternalFilesDir("image-questions"),
+                context.getExternalFilesDir("DCIM"),
+                context.getExternalFilesDir(android.os.Environment.DIRECTORY_PICTURES),
+            ).mapNotNull { runCatching { it.canonicalFile }.getOrNull() }
+            val candidatePath = candidate.path
+            val insideAllowedRoot = allowedRoots.any { root ->
+                val rootPath = root.path
+                candidatePath.startsWith(if (rootPath.endsWith(File.separator)) rootPath else "$rootPath${File.separator}")
+            }
+            return candidate.takeIf { insideAllowedRoot }
+        }
     }
 }
 
@@ -184,7 +210,8 @@ private class AndroidGeminiLiveSession(
         android.util.Log.i(TAG, "Sending initial Live turn image=${!initialImagePath.isNullOrBlank()} prompt=${!initialPrompt.isNullOrBlank()}")
         initialImagePath?.let { path ->
             scope.launch(Dispatchers.IO) {
-                val image = runCatching { File(path).readBytes() }.getOrNull()
+                val allowedFile = GeminiLiveDestination.resolveAllowedInitialImageFile(context, path)
+                val image = allowedFile?.let { runCatching { it.readBytes() }.getOrNull() }
                 if (image != null && image.isNotEmpty()) {
                     // The frame first, the prompt once it has landed (see GeminiLiveClient.sendImageQuestion).
                     if (client.sendImageQuestion(image, initialPrompt)) visionController.onVisualContextSent()

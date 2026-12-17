@@ -19,4 +19,5 @@
     <exclude domain="sharedpref" path="local_model_settings.xml"/>
     <exclude domain="sharedpref" path="memory_vault_keys.xml"/>
     <exclude domain="sharedpref" path="device_profile.xml"/>
+    <exclude domain="sharedpref" path="internal_route_auth.xml"/>
 </full-backup-content>

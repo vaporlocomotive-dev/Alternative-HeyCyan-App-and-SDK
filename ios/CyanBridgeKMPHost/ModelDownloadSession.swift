@@ -73,7 +73,8 @@ final class ModelDownloadSession: NSObject, ModelDownloadBridge, URLSessionDownl
             let container = try decoder.container(keyedBy: CodingKeys.self)
             part = try container.decode(String.self, forKey: .part)
             url = try container.decode(String.self, forKey: .url)
-            authenticated = try container.decodeIfPresent(Bool.self, forKey: .authenticated) ?? false
+            // Fail closed for pre-upgrade records that lacked this field so resume plists never leak tokens.
+            authenticated = try container.decodeIfPresent(Bool.self, forKey: .authenticated) ?? true
         }
     }
 
@@ -121,8 +122,8 @@ final class ModelDownloadSession: NSObject, ModelDownloadBridge, URLSessionDownl
     // MARK: - ModelDownloadBridge
 
     func start(modelId: String, url: String, authorization: String, partPath: String) -> Bool {
-        guard let remote = URL(string: url),
-              remote.scheme?.lowercased() == "https",
+        guard UrlSecurityPolicy.shared.isPublicHttpsUrl(rawUrl: url),
+              let remote = URL(string: url),
               Self.isInsideHomeDirectory(partPath)
         else { return false }
         let session = activate()
@@ -220,9 +221,11 @@ final class ModelDownloadSession: NSObject, ModelDownloadBridge, URLSessionDownl
         guard let modelId = downloadTask.taskDescription, let record = locked({ records[modelId] }) else { return }
         let httpResponse = downloadTask.response as? HTTPURLResponse
         let status = httpResponse?.statusCode ?? 0
-        // Refuse any response that downgraded away from HTTPS (for example via a redirect to a local HTTP endpoint).
-        guard httpResponse?.url?.scheme?.lowercased() == "https" else {
-            downloadLog("refused non-HTTPS final response for \(modelId)")
+        // Refuse any response that downgraded away from HTTPS or redirected to a local/private host.
+        guard let finalUrl = httpResponse?.url?.absoluteString,
+              UrlSecurityPolicy.shared.isPublicHttpsUrl(rawUrl: finalUrl)
+        else {
+            downloadLog("refused non-public or non-HTTPS final response for \(modelId)")
             return
         }
         // An error page (401, 404...) is not a model: drop it; didCompleteWithError reports the status.

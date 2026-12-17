@@ -419,23 +419,7 @@ class CommunityPluginsDestination : NavScreen() {
     }
 
     private fun downloadTaskerProject(link: String, fileName: String): File {
-        require(com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isHttpsUrl(link)) {
-            "Tasker project URL must use HTTPS"
-        }
-        val connection = java.net.URL(link).openConnection() as java.net.HttpURLConnection
-        val xml = try {
-            connection.connectTimeout = 10_000
-            connection.readTimeout = 30_000
-            connection.instanceFollowRedirects = true
-            if (connection.responseCode !in 200..299) error("HTTP ${connection.responseCode}")
-            check(connection.url.protocol.equals("https", ignoreCase = true)) {
-                "Tasker project download downgraded from HTTPS"
-            }
-            readBoundedUtf8(connection.inputStream, MAX_TASKER_PROJECT_BYTES)
-        } finally {
-            connection.disconnect()
-        }
-        requireValidTaskerProject(xml)
+        val xml = fetchTaskerProjectXml(link)
 
         val directory = File(cacheDir, "tasker-downloads").apply { mkdirs() }
         val candidateName = fileName.substringAfterLast('/').substringAfterLast('\\')
@@ -448,6 +432,41 @@ class CommunityPluginsDestination : NavScreen() {
         if (destination.exists()) check(destination.delete()) { "Could not replace the cached Tasker project" }
         check(temporary.renameTo(destination)) { "Could not finish the Tasker project download" }
         return destination
+    }
+
+    private fun fetchTaskerProjectXml(link: String): String {
+        var current = link
+        repeat(MAX_TASKER_REDIRECTS + 1) { hop ->
+            require(isAllowedTaskerProjectUrl(current)) {
+                "Tasker project URL must be a public HTTPS URL"
+            }
+            val parsed = com.fersaiyan.cyanbridge.plugins.mentra.MiniappHttpSecurityPolicy.validatePublicHttpsUrl(current)
+            val connection = parsed.openConnection() as java.net.HttpURLConnection
+            try {
+                connection.connectTimeout = 10_000
+                connection.readTimeout = 30_000
+                connection.instanceFollowRedirects = false
+                val code = connection.responseCode
+                if (code in 300..399) {
+                    check(hop < MAX_TASKER_REDIRECTS) { "Too many redirects while downloading Tasker project" }
+                    val location = connection.getHeaderField("Location")?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: error("Redirect missing Location header")
+                    val next = java.net.URI(current).resolve(location).toString()
+                    check(isAllowedTaskerProjectUrl(next)) {
+                        "Tasker project download redirected to a blocked or non-HTTPS URL"
+                    }
+                    current = next
+                    return@repeat
+                }
+                if (code !in 200..299) error("HTTP $code")
+                val xml = readBoundedUtf8(connection.inputStream, MAX_TASKER_PROJECT_BYTES)
+                requireValidTaskerProject(xml)
+                return xml
+            } finally {
+                connection.disconnect()
+            }
+        }
+        error("Too many redirects while downloading Tasker project")
     }
 
     private fun readBoundedUtf8(input: java.io.InputStream, maxBytes: Int): String {
@@ -465,8 +484,8 @@ class CommunityPluginsDestination : NavScreen() {
     }
 
     private fun saveTaskerProfile(title: String, link: String, fileName: String, destination: Uri) {
-        if (!com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isHttpsUrl(link)) {
-            Toast.makeText(this, "Could not download $title: HTTPS URL required", Toast.LENGTH_LONG).show()
+        if (!isAllowedTaskerProjectUrl(link)) {
+            Toast.makeText(this, "Could not download $title: public HTTPS URL required", Toast.LENGTH_LONG).show()
             return
         }
         Toast.makeText(this, "Downloading $title...", Toast.LENGTH_SHORT).show()
@@ -474,22 +493,10 @@ class CommunityPluginsDestination : NavScreen() {
         val screenRef = WeakReference(this)
         taskerDownloadScope.launch {
             val result = runCatching {
-                val connection = java.net.URL(link).openConnection() as java.net.HttpURLConnection
-                try {
-                    connection.connectTimeout = 10_000
-                    connection.readTimeout = 30_000
-                    if (connection.responseCode !in 200..299) error("HTTP ${connection.responseCode}")
-                    check(connection.url.protocol.equals("https", ignoreCase = true)) {
-                        "Tasker project download downgraded from HTTPS"
-                    }
-                    val xml = readBoundedUtf8(connection.inputStream, MAX_TASKER_PROJECT_BYTES)
-                    requireValidTaskerProject(xml)
-                    appContext.contentResolver.openOutputStream(destination)?.use { output ->
-                        output.write(xml.toByteArray(Charsets.UTF_8))
-                    } ?: error("The selected folder could not create the file")
-                } finally {
-                    connection.disconnect()
-                }
+                val xml = fetchTaskerProjectXml(link)
+                appContext.contentResolver.openOutputStream(destination)?.use { output ->
+                    output.write(xml.toByteArray(Charsets.UTF_8))
+                } ?: error("The selected folder could not create the file")
             }
             if (result.isFailure) {
                 runCatching { appContext.contentResolver.delete(destination, null, null) }
@@ -687,6 +694,11 @@ private class AndroidCommunityPluginsPlatform(private val context: Context) : Co
 
 internal fun isAllowedCommunityPluginLink(link: String?): Boolean =
     com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isHttpOrHttpsUrl(link)
+
+internal fun isAllowedTaskerProjectUrl(link: String?): Boolean =
+    com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isPublicHttpsUrl(link)
+
+private const val MAX_TASKER_REDIRECTS = 3
 
 private fun readBoundedCatalogUtf8(input: java.io.InputStream, maxBytes: Int): String {
     val out = java.io.ByteArrayOutputStream()
