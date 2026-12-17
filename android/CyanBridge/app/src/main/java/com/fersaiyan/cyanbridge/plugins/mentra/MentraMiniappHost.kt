@@ -309,12 +309,15 @@ class RunningMiniapp internal constructor(
                         if (++redirects > MiniappHttpSecurityPolicy.MAX_REDIRECTS) {
                             throw MiniappException("Too many redirects")
                         }
-                        val nextUrl = URI(currentUrl).resolve(location).toString()
+                        val nextUrl = runCatching { URI(currentUrl).resolve(location).toString() }.getOrElse {
+                            throw MiniappException("Invalid redirect Location header")
+                        }
+                        if (!MiniappHttpSecurityPolicy.isAllowedRedirect(currentUrl, nextUrl)) {
+                            throw MiniappException("Blocked insecure redirect")
+                        }
                         val sameOrigin = MiniappHttpSecurityPolicy.isSameOrigin(currentUrl, nextUrl)
                         if (!sameOrigin) {
-                            currentHeaders = currentHeaders.filterKeys { key ->
-                                !key.equals("authorization", ignoreCase = true) && !key.equals("cookie", ignoreCase = true)
-                            }
+                            currentHeaders = UrlSecurityPolicy.stripSensitiveHeaders(currentHeaders)
                         }
                         if (status == 303 || ((status == 301 || status == 302) && currentMethod == "POST")) {
                             currentMethod = "GET"
@@ -439,6 +442,12 @@ internal object MiniappHttpSecurityPolicy {
             throw MiniappException("Only public domain names are allowed")
         }
         return url
+    }
+
+    fun isAllowedRedirect(fromUrl: String, toUrl: String): Boolean {
+        if (!UrlSecurityPolicy.isHttpOrHttpsUrl(toUrl)) return false
+        if (UrlSecurityPolicy.isHttpsUrl(fromUrl) && !UrlSecurityPolicy.isHttpsUrl(toUrl)) return false
+        return true
     }
 
     fun isSameOrigin(first: String, second: String): Boolean = runCatching {

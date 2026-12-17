@@ -9,7 +9,9 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import platform.Foundation.NSData
 import platform.Foundation.NSHTTPURLResponse
 import platform.Foundation.NSFileManager
+import platform.Foundation.NSFileSize
 import platform.Foundation.NSMutableURLRequest
+import platform.Foundation.NSNumber
 import platform.Foundation.NSString
 import platform.Foundation.NSURL
 import platform.Foundation.NSURLRequest
@@ -23,6 +25,7 @@ import platform.Foundation.HTTPMethod
 import platform.Foundation.allHTTPHeaderFields
 import platform.Foundation.dataTaskWithRequest
 import platform.Foundation.dataUsingEncoding
+import platform.Foundation.downloadTaskWithRequest
 import platform.Foundation.setValue
 import platform.darwin.NSObject
 
@@ -93,28 +96,49 @@ actual class PlatformHttpClient actual constructor() {
         destinationPath: String,
         headers: Map<String, String>,
         onProgress: ((bytesReceived: Long, totalBytes: Long?) -> Unit)?,
-    ): HttpResponse {
+    ): HttpResponse = suspendCancellableCoroutine { cont ->
         val request = NSMutableURLRequest(NSURL(string = url))
         request.HTTPMethod = "GET"
         safeHeaders(url, headers).forEach { (k, v) -> request.setValue(v, forHTTPHeaderField = k) }
-        val response = executeRequest(request)
-        val downloadedFileSize = if (response.isSuccessful) response.bodyBytes?.let { bytes ->
-            val fileManager = NSFileManager.defaultManager
-            if (fileManager.fileExistsAtPath(destinationPath)) {
-                fileManager.removeItemAtPath(destinationPath, error = null)
+        val task = noRedirectSession.downloadTaskWithRequest(request) { location, response, error ->
+            if (error != null) {
+                cont.resumeWith(Result.failure(Exception(error.localizedDescription)))
+                return@downloadTaskWithRequest
             }
-            val stored = fileManager.createFileAtPath(
-                path = destinationPath,
-                contents = bytes.toIosNSData(),
-                attributes = null,
+            val httpResponse = response as? NSHTTPURLResponse
+            val statusCode = httpResponse?.statusCode?.toInt() ?: -1
+            val headerMap = httpResponse?.allHeaderFields?.mapKeys { it.key.toString() }
+                ?.mapValues { listOf(it.value.toString()) } ?: emptyMap()
+            val downloadedFileSize = if (statusCode in 200..299 && location?.path != null) {
+                val tempPath = location.path!!
+                val fileManager = NSFileManager.defaultManager
+                val fileSize = (fileManager.attributesOfItemAtPath(tempPath, null)?.get(NSFileSize) as? NSNumber)?.longLongValue ?: 0L
+                if (fileManager.fileExistsAtPath(destinationPath)) {
+                    fileManager.removeItemAtPath(destinationPath, error = null)
+                }
+                val moved = fileManager.moveItemAtPath(tempPath, toPath = destinationPath, error = null)
+                if (!moved) {
+                    cont.resumeWith(Result.failure(IllegalStateException("Unable to store downloaded file at $destinationPath")))
+                    return@downloadTaskWithRequest
+                }
+                onProgress?.invoke(fileSize, fileSize)
+                fileSize
+            } else {
+                null
+            }
+            cont.resumeWith(
+                Result.success(
+                    HttpResponse(
+                        statusCode = statusCode,
+                        headers = headerMap,
+                        body = "",
+                        downloadedFileSize = downloadedFileSize,
+                    ),
+                ),
             )
-            check(stored) { "Unable to store downloaded file at $destinationPath" }
-            onProgress?.invoke(bytes.size.toLong(), bytes.size.toLong())
-            bytes.size.toLong()
-        } else {
-            null
         }
-        return response.copy(downloadedFileSize = downloadedFileSize)
+        cont.invokeOnCancellation { task.cancel() }
+        task.resume()
     }
 
     actual fun close() {}

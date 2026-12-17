@@ -60,6 +60,10 @@ internal class HeyCyanHotspotSync(context: Context) {
     private val notifyListener = object : GlassesDeviceNotifyListener() {
         override fun parseData(cmdType: Int, response: GlassesDeviceNotifyRsp) {
             val notify = GlassesWifiNotify.parse(response.loadData) as? GlassesWifiNotify.GlassesIp ?: return
+            if (!UrlSecurityPolicy.isRfc1918PrivateIpv4(notify.ip)) {
+                Log.w(TAG, "Ignoring non-private IP reported over BLE")
+                return
+            }
             Log.i(TAG, "Glasses reported IP ${notify.ip} over BLE")
             bleIp = notify.ip
         }
@@ -429,7 +433,21 @@ internal class HeyCyanHotspotSync(context: Context) {
 
     private fun fetch(client: OkHttpClient, url: String): Fetched = try {
         client.newCall(Request.Builder().url(url).build()).execute().use { response ->
-            Fetched(response.code, if (response.isSuccessful) response.body?.string().orEmpty() else "")
+            if (!response.isSuccessful) return Fetched(response.code, "")
+            val body = response.body ?: return Fetched(response.code, "")
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(16 * 1024)
+            body.byteStream().use { input ->
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read <= 0) break
+                    if (out.size() + read > MAX_MANIFEST_BYTES) {
+                        throw IOException("Media list exceeded $MAX_MANIFEST_BYTES bytes")
+                    }
+                    out.write(buffer, 0, read)
+                }
+            }
+            Fetched(response.code, out.toByteArray().decodeToString())
         }
     } catch (error: IOException) {
         Fetched(-1, "", error.message ?: error.javaClass.simpleName)
@@ -528,12 +546,15 @@ internal class HeyCyanHotspotSync(context: Context) {
         private const val MEDIA_INDEX_ATTEMPTS = 3
         private const val MEDIA_INDEX_RETRY_MS = 6_000L
         private const val DOWNLOAD_ATTEMPTS = 2
+        private const val MAX_MANIFEST_BYTES = 4 * 1024 * 1024
         private const val MAX_MEDIA_FILE_BYTES = 2L * 1024L * 1024L * 1024L
 
         private val BASE_CLIENT = OkHttpClient.Builder()
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
     }
 }

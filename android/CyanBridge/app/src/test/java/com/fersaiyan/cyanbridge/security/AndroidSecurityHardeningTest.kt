@@ -547,4 +547,85 @@ class AndroidSecurityHardeningTest {
         assertNotNull(knowledgeSizeErr)
         assertTrue(knowledgeSizeErr?.message.orEmpty().contains("too large"))
     }
+
+    @Test
+    fun internalMetaImageQuestionIntentRequiresProcessNonce() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val spoofed = Intent(context, com.fersaiyan.cyanbridge.MainActivity::class.java).apply {
+            putExtra(com.fersaiyan.cyanbridge.MainActivity.EXTRA_START_META_IMAGE_QUESTION, true)
+        }
+        assertFalse(com.fersaiyan.cyanbridge.ui.main.InternalMainIntentPolicy.consumeAuthorizedMetaImageQuestion(spoofed))
+
+        val forgedNonce = Intent(context, com.fersaiyan.cyanbridge.MainActivity::class.java).apply {
+            putExtra(com.fersaiyan.cyanbridge.MainActivity.EXTRA_START_META_IMAGE_QUESTION, true)
+            putExtra(com.fersaiyan.cyanbridge.ui.main.InternalMainIntentPolicy.EXTRA_INTERNAL_NONCE, "deadbeef")
+        }
+        assertFalse(com.fersaiyan.cyanbridge.ui.main.InternalMainIntentPolicy.consumeAuthorizedMetaImageQuestion(forgedNonce))
+
+        val legitimate = com.fersaiyan.cyanbridge.ui.main.InternalMainIntentPolicy.createMetaImageQuestionIntent(context)
+        assertTrue(com.fersaiyan.cyanbridge.ui.main.InternalMainIntentPolicy.consumeAuthorizedMetaImageQuestion(legitimate))
+        // Single-consume: extras are cleared after consumption.
+        assertFalse(com.fersaiyan.cyanbridge.ui.main.InternalMainIntentPolicy.consumeAuthorizedMetaImageQuestion(legitimate))
+    }
+
+    @Test
+    fun webSearchMiniappGuideStudioAndTuneBudsRejectSsrfDowngradesAndSpoofing() {
+        // WebSearch subresources block loopback/private/synthetic origins.
+        assertFalse(WebSearchUrlPolicy.isAllowedSubresource(Uri.parse("https://127.0.0.1/a.js")))
+        assertFalse(WebSearchUrlPolicy.isAllowedSubresource(Uri.parse("https://localhost/a.js")))
+        assertFalse(WebSearchUrlPolicy.isAllowedSubresource(Uri.parse("https://192.168.1.1/a.js")))
+        assertFalse(WebSearchUrlPolicy.isAllowedSubresource(Uri.parse("https://169.254.169.254/latest/meta-data/")))
+        assertFalse(WebSearchUrlPolicy.isAllowedSubresource(Uri.parse("https://abc.mmplugin.androidplatform.net/a.js")))
+
+        // Miniapp background fetch blocks HTTPS -> HTTP downgrade redirects.
+        assertTrue(
+            com.fersaiyan.cyanbridge.plugins.mentra.MiniappHttpSecurityPolicy.isAllowedRedirect(
+                "https://api.example.com/v1",
+                "https://cdn.example.com/v2",
+            ),
+        )
+        assertFalse(
+            com.fersaiyan.cyanbridge.plugins.mentra.MiniappHttpSecurityPolicy.isAllowedRedirect(
+                "https://api.example.com/v1",
+                "http://api.example.com/v1",
+            ),
+        )
+
+        // GlassesGuideRepository blocks private/loopback HTTPS asset URLs.
+        assertTrue(com.fersaiyan.cyanbridge.glasses.guide.GlassesGuideRepository.isAllowedAssetUrl("https://cdn.example.com/a.mp4"))
+        assertFalse(com.fersaiyan.cyanbridge.glasses.guide.GlassesGuideRepository.isAllowedAssetUrl("https://127.0.0.1/a.mp4"))
+        assertFalse(com.fersaiyan.cyanbridge.glasses.guide.GlassesGuideRepository.isAllowedAssetUrl("https://192.168.43.1/a.mp4"))
+        assertFalse(com.fersaiyan.cyanbridge.glasses.guide.GlassesGuideRepository.isAllowedAssetUrl("https://169.254.169.254/a.mp4"))
+
+        // VersionUpdateChecker only builds market:// URIs for exact play.google.com/store/apps/details and valid package IDs.
+        assertEquals(
+            "market://details?id=com.fersaiyan.cyanbridge",
+            VersionUpdateChecker.marketUriForPlayStoreUrl("https://play.google.com/store/apps/details?id=com.fersaiyan.cyanbridge"),
+        )
+        assertNull(VersionUpdateChecker.marketUriForPlayStoreUrl("https://evil.example/play.google.com/store/apps/details?id=com.evil.app"))
+        assertNull(VersionUpdateChecker.marketUriForPlayStoreUrl("https://play.google.com/store/apps/details?id=com.evil%26referrer%3Dx"))
+        assertNull(VersionUpdateChecker.marketUriForPlayStoreUrl("https://play.google.com/store/apps/details?id=..%2Fevil"))
+
+        // StudioBridgeClient rejects userinfo in base URLs.
+        assertNotNull(runCatching { com.fersaiyan.cyanbridge.studiobridge.StudioBridgeClient.buildWsUrl("https://user:pass@studio.example/v1") }.exceptionOrNull())
+
+        // GeminiLiveTokenProvider rejects non-wss websocket_url responses.
+        val badLiveJson = org.json.JSONObject()
+            .put("token", "t1")
+            .put("model", "m1")
+            .put("websocket_url", "ws://evil.example/ws?access_token=t1")
+            .put("expire_time", "2026-11-28T12:05:00Z")
+            .put("reservation_id", "res-1")
+        assertNotNull(runCatching { com.fersaiyan.cyanbridge.ai.live.LiveTokenResponses.parse(badLiveJson, "free") }.exceptionOrNull())
+
+        // TuneBudsMediaSync blocks public internet and link-local metadata endpoints from untrusted BLE replies.
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val tuneBuds = TuneBudsMediaSync(TuneBudsManager.getInstance(context), TuneBudsLocalHotspot(context), tempFolder.root)
+        assertNotNull(runCatching { tuneBuds.normalizeBaseUrl("http://169.254.169.254/latest/") }.exceptionOrNull())
+        assertNotNull(runCatching { tuneBuds.normalizeBaseUrl("https://attacker.example/files/") }.exceptionOrNull())
+
+        // GlassesMediaLibrary.readAllBytes enforces maxBytes cap.
+        val oversized = java.io.ByteArrayInputStream(ByteArray(128))
+        assertNotNull(runCatching { com.fersaiyan.cyanbridge.media.sync.GlassesMediaLibrary.readAllBytes(oversized, maxBytes = 64) }.exceptionOrNull())
+    }
 }

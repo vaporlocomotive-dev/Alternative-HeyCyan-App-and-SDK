@@ -55,7 +55,9 @@ import kotlinx.coroutines.withContext
 object VersionUpdateChecker {
 
     private const val CHECK_INTERVAL_HOURS = 6
+    private const val MAX_VERSION_RESPONSE_BYTES = 128 * 1024
     private const val PLAY_STORE_FALLBACK_URL = "https://play.google.com/store/apps/details?id=com.fersaiyan.cyanbridge"
+    private val PACKAGE_ID_REGEX = Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$")
 
     fun checkForUpdates(context: Context) {
         val lastCheck = AppPrefs.VersionCheck.lastCheckTime[context]
@@ -83,7 +85,8 @@ object VersionUpdateChecker {
                     connection.readTimeout = 5000
 
                     if (connection.responseCode == 200) {
-                        val response = connection.inputStream.bufferedReader().use { it.readText() }
+                        val response = readBoundedUtf8(connection.inputStream, MAX_VERSION_RESPONSE_BYTES)
+                            ?: return@launch
                         val json = org.json.JSONObject(response)
                         val latestVersion = json.optString("version", "")
                         val downloadUrl = safeExternalUpdateUrl(json.optString("download_url", ""))
@@ -233,16 +236,34 @@ object VersionUpdateChecker {
         return if (com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isHttpsUrl(candidate)) candidate else ""
     }
 
+    internal fun marketUriForPlayStoreUrl(rawUrl: String): String? {
+        val httpsUrl = safeExternalUpdateUrl(rawUrl).ifBlank { return null }
+        val parsed = runCatching { Uri.parse(httpsUrl) }.getOrNull() ?: return null
+        if (!parsed.host.equals("play.google.com", ignoreCase = true)) return null
+        if (parsed.path != "/store/apps/details") return null
+        val id = parsed.getQueryParameter("id")?.trim() ?: "com.fersaiyan.cyanbridge"
+        if (!PACKAGE_ID_REGEX.matches(id)) return null
+        return "market://details?id=$id"
+    }
+
+    private fun readBoundedUtf8(input: java.io.InputStream, maxBytes: Int): String? {
+        val out = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(8 * 1024)
+        input.use { stream ->
+            while (true) {
+                val read = stream.read(buffer)
+                if (read <= 0) break
+                if (out.size() + read > maxBytes) return null
+                out.write(buffer, 0, read)
+            }
+        }
+        return out.toByteArray().decodeToString()
+    }
+
     private fun openPlayStore(context: Context, url: String) {
         // Prefer the Play Store app via market://, fall back to https.
         val httpsUrl = safeExternalUpdateUrl(url).ifBlank { PLAY_STORE_FALLBACK_URL }
-        val marketUrl = when {
-            httpsUrl.contains("play.google.com/store/apps/details") -> {
-                val id = Uri.parse(httpsUrl).getQueryParameter("id") ?: "com.fersaiyan.cyanbridge"
-                "market://details?id=$id"
-            }
-            else -> null
-        }
+        val marketUrl = marketUriForPlayStoreUrl(httpsUrl)
         // Try market:// first, then https://
         if (marketUrl != null) {
             try {

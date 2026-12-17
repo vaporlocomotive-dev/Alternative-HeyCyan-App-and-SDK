@@ -16,6 +16,36 @@ object UrlSecurityPolicy {
         return parsed.scheme == "https" && !parsed.hasUserInfo
     }
 
+    /** True only for well-formed `wss://` URLs without userinfo, control characters, or backslashes. */
+    fun isWssUrl(rawUrl: String?): Boolean {
+        val parsed = parseAuthority(rawUrl, allowedSchemes = setOf("wss")) ?: return false
+        return parsed.scheme == "wss" && !parsed.hasUserInfo
+    }
+
+    /**
+     * True for loopback, link-local, RFC1918 private, CGNAT, reserved/multicast IP literals, local
+     * DNS suffixes (`.localhost`, `.local`), or Android synthetic WebView asset origins.
+     */
+    fun isDisallowedLocalOrPrivateHost(host: String?): Boolean {
+        val raw = host?.trim()?.lowercase()?.trimEnd('.').orEmpty()
+        if (raw.isEmpty()) return true
+        val lower = if (raw.startsWith("[") && raw.endsWith("]") && raw.length > 2) raw.substring(1, raw.length - 1) else raw
+        if (lower.isEmpty()) return true
+        if (lower == "localhost" || lower.endsWith(".localhost") || lower.endsWith(".local")) return true
+        if (lower == "mmplugin.androidplatform.net" || lower.endsWith(".mmplugin.androidplatform.net")) return true
+        if (lower == "mentra-miniapp.androidplatform.net" || lower.endsWith(".mentra-miniapp.androidplatform.net")) return true
+        val octets = parseIpv4Octets(lower)
+        if (octets != null) return isDisallowedIpv4(octets)
+        if (':' in lower) return isDisallowedIpv6Literal(lower)
+        return false
+    }
+
+    /** True only for `https://` URLs without userinfo targeting a non-local, non-private host. */
+    fun isPublicHttpsUrl(rawUrl: String?): Boolean {
+        val parsed = parseHttpAuthority(rawUrl) ?: return false
+        return parsed.scheme == "https" && !parsed.hasUserInfo && !isDisallowedLocalOrPrivateHost(parsed.host)
+    }
+
     /**
      * True only for `https://huggingface.co/...` or `https://<subdomain>.huggingface.co/...` without userinfo.
      * Prevents suffix-spoofing attacks such as `https://evilhuggingface.co/...` and cleartext HTTP token leaks.
@@ -135,7 +165,63 @@ object UrlSecurityPolicy {
         val hasUserInfo: Boolean,
     )
 
-    private fun parseHttpAuthority(rawUrl: String?): ParsedAuthority? {
+    private fun isDisallowedIpv4(octets: IntArray): Boolean {
+        if (octets.size != 4) return true
+        if (isRfc1918(octets)) return true
+        val b0 = octets[0]
+        val b1 = octets[1]
+        val b2 = octets[2]
+        // 0.0.0.0/8 ("this network"), 127.0.0.0/8 (loopback)
+        if (b0 == 0 || b0 == 127) return true
+        // 100.64.0.0/10 (Carrier-grade NAT)
+        if (b0 == 100 && (b1 and 0xC0) == 64) return true
+        // 169.254.0.0/16 (link-local / cloud metadata)
+        if (b0 == 169 && b1 == 254) return true
+        // 192.0.0.0/24 (IETF protocol assignments)
+        if (b0 == 192 && b1 == 0 && b2 == 0) return true
+        // 198.18.0.0/15 (benchmarking)
+        if (b0 == 198 && (b1 and 0xFE) == 18) return true
+        // 224.0.0.0/4 (multicast) and 240.0.0.0/4 (reserved / broadcast)
+        if (b0 >= 224) return true
+        return false
+    }
+
+    private fun isDisallowedIpv6Literal(raw: String): Boolean {
+        val noZone = raw.substringBefore('%').lowercase()
+        if (noZone.isEmpty()) return true
+        if (noZone == "::" || noZone == "::1") return true
+        // IPv4-mapped IPv6 addresses such as ::ffff:127.0.0.1 or ::ffff:7f00:1
+        val v4MappedPrefix = "::ffff:"
+        if (noZone.startsWith(v4MappedPrefix)) {
+            val tail = noZone.removePrefix(v4MappedPrefix)
+            parseIpv4Octets(tail)?.let { return isDisallowedIpv4(it) }
+            val hexParts = tail.split(':')
+            if (hexParts.size == 2) {
+                val hi = hexParts[0].toIntOrNull(16)
+                val lo = hexParts[1].toIntOrNull(16)
+                if (hi != null && lo != null && hi in 0..0xFFFF && lo in 0..0xFFFF) {
+                    return isDisallowedIpv4(intArrayOf(hi ushr 8, hi and 0xFF, lo ushr 8, lo and 0xFF))
+                }
+            }
+            return true
+        }
+        val firstHextet = noZone.substringBefore(':').ifEmpty { "0" }.toIntOrNull(16) ?: return true
+        // Unique Local fc00::/7, Link-local fe80::/10, Site-local fec0::/10, Multicast ff00::/8
+        if ((firstHextet and 0xFE00) == 0xFC00) return true
+        if ((firstHextet and 0xFFC0) == 0xFE80) return true
+        if ((firstHextet and 0xFFC0) == 0xFEC0) return true
+        if ((firstHextet and 0xFF00) == 0xFF00) return true
+        // All-zeros except last hextet (e.g. 0:0:0:0:0:0:0:1 or 0:0:0:0:0:0:0:0)
+        val parts = noZone.split(':')
+        if (parts.all { it.isEmpty() || it.toIntOrNull(16) == 0 }) return true
+        if (parts.dropLast(1).all { it.isEmpty() || it.toIntOrNull(16) == 0 } && parts.last().toIntOrNull(16) == 1) return true
+        return false
+    }
+
+    private fun parseHttpAuthority(rawUrl: String?): ParsedAuthority? =
+        parseAuthority(rawUrl, allowedSchemes = setOf("http", "https"))
+
+    private fun parseAuthority(rawUrl: String?, allowedSchemes: Set<String>): ParsedAuthority? {
         val text = rawUrl?.trim().orEmpty()
         if (text.isEmpty() || text.any { it.isWhitespace() || it.code < 0x20 || it.code == 0x7F || it == '\\' }) {
             return null
@@ -143,7 +229,7 @@ object UrlSecurityPolicy {
         val schemeEnd = text.indexOf("://")
         if (schemeEnd <= 0) return null
         val scheme = text.substring(0, schemeEnd).lowercase()
-        if (scheme != "http" && scheme != "https") return null
+        if (scheme !in allowedSchemes) return null
         val rest = text.substring(schemeEnd + 3)
         val authority = rest.substringBefore('/').substringBefore('?').substringBefore('#')
         if (authority.isEmpty()) return null
@@ -151,7 +237,7 @@ object UrlSecurityPolicy {
         val hostPort = authority.substringAfterLast('@')
         if (hostPort.isEmpty()) return null
 
-        val defaultPort = if (scheme == "https") 443 else 80
+        val defaultPort = if (scheme == "https" || scheme == "wss") 443 else 80
         val host: String
         val port: Int
         if (hostPort.startsWith("[")) {

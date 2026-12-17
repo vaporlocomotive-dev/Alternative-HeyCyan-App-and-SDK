@@ -74,8 +74,8 @@ object DiagnosticRedactor {
         Rule(Regex("""(?i)\b($CONTENT_KEYS)(\s*[=:]\s*)([^\s"'<][^\n]*)""")) { m ->
             "${m.groupValues[1]}${m.groupValues[2]}<${m.groupValues[3].length} chars>"
         },
-        // Custom OpenAI-compatible server URLs and URL userinfo credentials.
-        Rule(Regex("""(?i)(https?://)([^/\s:@]+:[^/\s@]+@)""")) { m ->
+        // Custom OpenAI-compatible server URLs and URL userinfo credentials (HTTP(S) and WS(S)).
+        Rule(Regex("""(?i)((?:https?|wss?)://)([^/\s:@]+:[^/\s@]+@)""")) { m ->
             "${m.groupValues[1]}<redacted>@"
         },
         Rule(Regex("""(?i)\b((?:chat|chatCompletion|chatCompletionStreaming)\s*->\s*)https?://[^\s"']+""")) { m ->
@@ -106,7 +106,7 @@ object DiagnosticRedactor {
         Rule(Regex("""(?i)(?<![A-Za-z0-9_])($SECRET_KEYS)(\s*[=:]\s*)"?(?!<(?:redacted|token|api-key|jwt|hf-token|client-token|github-token)>)[^\s",;&)}\]]{4,}"?""")) { m ->
             "${m.groupValues[1]}${m.groupValues[2]}<redacted>"
         },
-        Rule(Regex("""(https?://[^\s?#"']+)\?[^\s"'#]*""")) { m -> "${m.groupValues[1]}?<query>" },
+        Rule(Regex("""(?i)((?:https?|wss?)://[^\s?#"']+)\?[^\s"'#]*""")) { m -> "${m.groupValues[1]}?<query>" },
         // Wi-Fi hotspot SSIDs / BSSIDs and Bluetooth/device identifiers.
         Rule(Regex("""(?i)\b((?:wifi[_-]?)?b?ssid)(\s*[=:]\s*)(?!<ssid>)(?:"[^"\n]*"|'[^'\n]*'|[^\s",;)}\]]+)""")) { m ->
             "${m.groupValues[1]}${m.groupValues[2]}<ssid>"

@@ -1,7 +1,9 @@
 package com.fersaiyan.cyanbridge.ui.main
 
+import android.content.Context
 import android.content.Intent
 import com.fersaiyan.cyanbridge.MainActivity
+import java.security.SecureRandom
 import java.util.Locale
 
 /**
@@ -59,5 +61,36 @@ internal object TaskerCommandPolicy {
         val normalized = raw.trim().lowercase(Locale.US)
         if (!COMMAND_TOKEN.matches(normalized)) return null
         return normalized.takeIf { it in ALLOWED_COMMANDS }
+    }
+}
+
+/**
+ * Authenticates in-process control intents delivered to exported [MainActivity] so third-party
+ * apps cannot trigger glasses camera capture or voice questions via raw extras.
+ */
+internal object InternalMainIntentPolicy {
+    const val EXTRA_INTERNAL_NONCE = "com.fersaiyan.cyanbridge.internal.META_IMAGE_NONCE"
+
+    private val processNonce: String = ByteArray(16).also(SecureRandom()::nextBytes)
+        .joinToString("") { "%02x".format(it) }
+
+    fun createMetaImageQuestionIntent(context: Context): Intent =
+        Intent(context, MainActivity::class.java).apply {
+            putExtra(MainActivity.EXTRA_START_META_IMAGE_QUESTION, true)
+            putExtra(EXTRA_INTERNAL_NONCE, processNonce)
+            addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+
+    fun consumeAuthorizedMetaImageQuestion(intent: Intent?): Boolean {
+        if (intent == null || !intent.getBooleanExtra(MainActivity.EXTRA_START_META_IMAGE_QUESTION, false)) {
+            return false
+        }
+        val token = intent.getStringExtra(EXTRA_INTERNAL_NONCE)
+        intent.removeExtra(MainActivity.EXTRA_START_META_IMAGE_QUESTION)
+        intent.removeExtra(EXTRA_INTERNAL_NONCE)
+        return token != null && java.security.MessageDigest.isEqual(
+            token.toByteArray(Charsets.UTF_8),
+            processNonce.toByteArray(Charsets.UTF_8),
+        )
     }
 }

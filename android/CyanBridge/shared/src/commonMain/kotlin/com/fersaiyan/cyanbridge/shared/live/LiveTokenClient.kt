@@ -241,10 +241,14 @@ object LiveTokenResponses {
         val expiresAt = runCatching { Instant.parse(required("expire_time")).toEpochMilliseconds() }
             .getOrElse { throw IllegalStateException("Live token response has an invalid expire_time") }
         val served = json.optString("mode").trim().lowercase().takeIf { it.isNotBlank() && it != "null" } ?: LiveTokenModes.PRIVATE
+        val websocketUrl = required("websocket_url")
+        check(com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isWssUrl(websocketUrl)) {
+            "Live token response has an insecure websocket_url"
+        }
         val config = LiveSessionConfig(
             token = required("token"),
             model = required("model"),
-            websocketUrl = required("websocket_url"),
+            websocketUrl = websocketUrl,
             expiresAtMs = expiresAt,
             reservationId = required("reservation_id"),
             authorizationHeader = null,

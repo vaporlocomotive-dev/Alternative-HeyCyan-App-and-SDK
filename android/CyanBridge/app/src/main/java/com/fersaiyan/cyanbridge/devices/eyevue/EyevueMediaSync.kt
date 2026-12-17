@@ -91,11 +91,14 @@ class EyevueMediaSync(
 ) {
     companion object {
         private const val TAG = "EyevueMedia"
+        private const val MAX_MANIFEST_BYTES = 4 * 1024 * 1024
         private const val MAX_MEDIA_FILE_BYTES = 2L * 1024L * 1024L * 1024L
         private val CLIENT = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(120, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
     }
 
@@ -249,7 +252,20 @@ class EyevueMediaSync(
         val request = Request.Builder().url(url).get().build()
         CLIENT.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("Eyevue HTTP ${response.code} for $url")
-            return response.body?.string() ?: throw IOException("Eyevue returned an empty response for $url")
+            val body = response.body ?: throw IOException("Eyevue returned an empty response for $url")
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(16 * 1024)
+            body.byteStream().use { input ->
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read <= 0) break
+                    if (out.size() + read > MAX_MANIFEST_BYTES) {
+                        throw IOException("Eyevue manifest exceeded $MAX_MANIFEST_BYTES bytes")
+                    }
+                    out.write(buffer, 0, read)
+                }
+            }
+            return out.toByteArray().decodeToString()
         }
     }
 

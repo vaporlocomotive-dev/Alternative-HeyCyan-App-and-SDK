@@ -20,6 +20,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -266,6 +267,7 @@ internal class LoopbackTsServer(private val token: String) {
     }
 
     private val active = AtomicBoolean(false)
+    private val activeConnections = AtomicInteger(0)
     private val viewers = CopyOnWriteArrayList<Viewer>()
     private val gopLock = Any()
     private val gop = ArrayList<TsChunk>()
@@ -286,11 +288,18 @@ internal class LoopbackTsServer(private val token: String) {
                 } catch (error: IOException) {
                     break
                 }
-                if (viewers.size >= MAX_VIEWERS) {
+                if (activeConnections.incrementAndGet() > MAX_VIEWERS) {
+                    activeConnections.decrementAndGet()
                     runCatching { socket.close() }
                     continue
                 }
-                Thread({ serve(socket) }, "MentraTs-viewer").apply { isDaemon = true }.start()
+                Thread({
+                    try {
+                        serve(socket)
+                    } finally {
+                        activeConnections.decrementAndGet()
+                    }
+                }, "MentraTs-viewer").apply { isDaemon = true }.start()
             }
         }, "MentraTs-accept").apply { isDaemon = true }.start()
         return "http://127.0.0.1:${listener.localPort}$path"

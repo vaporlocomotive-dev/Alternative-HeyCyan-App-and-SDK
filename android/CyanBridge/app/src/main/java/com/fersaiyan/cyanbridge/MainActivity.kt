@@ -1241,8 +1241,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun maybeStartMetaImageQuestion(sourceIntent: Intent) {
-        if (!sourceIntent.getBooleanExtra(EXTRA_START_META_IMAGE_QUESTION, false)) return
-        sourceIntent.removeExtra(EXTRA_START_META_IMAGE_QUESTION)
+        if (!com.fersaiyan.cyanbridge.ui.main.InternalMainIntentPolicy.consumeAuthorizedMetaImageQuestion(sourceIntent)) return
         binding.root.post(::startImageQuestionFromUi)
     }
 

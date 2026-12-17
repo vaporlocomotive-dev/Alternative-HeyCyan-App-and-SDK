@@ -160,6 +160,9 @@ class VendorAlbumDownloader(
         const val MAX_DOWNLOAD_BYTES = 2L * 1024L * 1024L * 1024L
         // AndroidNetworking in the vendor app delegates downloads to a normal OkHttp client.
         // Keep this client unbound so routing behavior remains vendor-like.
-        val CLIENT = OkHttpClient()
+        val CLIENT = OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
     }
 }

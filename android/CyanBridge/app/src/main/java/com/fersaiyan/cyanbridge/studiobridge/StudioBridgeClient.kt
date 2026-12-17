@@ -36,6 +36,7 @@ object StudioBridgeClient {
     private const val RECONNECT_BASE_MS = 2_000L
     private const val RECONNECT_MAX_MS = 60_000L
     private const val HEARTBEAT_INTERVAL_MS = 30_000L
+    private const val MAX_INCOMING_MESSAGE_CHARS = 256 * 1024
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val connected = AtomicBoolean(false)
@@ -123,7 +124,10 @@ object StudioBridgeClient {
             }
 
             val wsUrl = buildWsUrl(baseUrl)
-            Log.i(TAG, "Connecting to $wsUrl (attempt ${attempt + 1})")
+            val logTarget = runCatching { URI(wsUrl) }.getOrNull()
+                ?.let { "${it.scheme}://${it.host}${if (it.port > 0) ":${it.port}" else ""}${it.path.orEmpty()}" }
+                ?: "studio"
+            Log.i(TAG, "Connecting to $logTarget (attempt ${attempt + 1})")
 
             try {
                 val request = Request.Builder()
@@ -193,10 +197,14 @@ object StudioBridgeClient {
     }
 
     private fun handleMessage(context: Context, raw: String) {
+        if (raw.length > MAX_INCOMING_MESSAGE_CHARS) {
+            Log.w(TAG, "Dropped oversized WebSocket message (${raw.length} chars)")
+            return
+        }
         val msg = try {
             JSONObject(raw)
         } catch (e: Exception) {
-            Log.w(TAG, "Invalid JSON: $raw")
+            Log.w(TAG, "Invalid JSON (${raw.length} chars)")
             return
         }
 
@@ -238,7 +246,7 @@ object StudioBridgeClient {
             "session_event" -> {
                 val event = msg.optString("event", "")
                 val message = msg.optString("message", "")
-                Log.i(TAG, "Session event: $event - $message")
+                Log.i(TAG, "Session event: $event (messageChars=${message.length})")
                 approvalHandler?.handleSessionEvent(context, event, message)
             }
 
@@ -269,6 +277,7 @@ object StudioBridgeClient {
 
     internal fun buildWsUrl(httpBaseUrl: String): String {
         val uri = URI(httpBaseUrl.trim())
+        require(uri.rawUserInfo == null) { "Studio URL must not include userinfo" }
         val wsScheme = when (uri.scheme?.lowercase()) {
             "https" -> "wss"
             "http" -> "ws"
@@ -281,7 +290,7 @@ object StudioBridgeClient {
         val deviceId = "${Build.MANUFACTURER} ${Build.MODEL}"
         return URI(
             wsScheme,
-            uri.userInfo,
+            null,
             uri.host,
             uri.port,
             bridgePath,

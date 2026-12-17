@@ -214,4 +214,13 @@ class DiagnosticReportTest {
         assertFalse("prescription" in redacted)
         assertTrue("Reminder due: <27 chars>" in redacted)
     }
+
+    @Test
+    fun redactorStripsWebSocketUserinfoAndQueryTokens() {
+        val line = "Connecting wss://alice:s3cr3t@relay.example.com/ws?access_token=topsecret123&foo=bar"
+        val redacted = DiagnosticRedactor.redactText(line)
+        assertFalse("s3cr3t" in redacted)
+        assertFalse("topsecret123" in redacted)
+        assertTrue("wss://<redacted>@relay.example.com/ws?<query>" in redacted)
+    }
 }

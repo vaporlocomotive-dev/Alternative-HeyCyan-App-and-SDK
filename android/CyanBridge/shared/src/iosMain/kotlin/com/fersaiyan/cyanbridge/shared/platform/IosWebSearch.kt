@@ -184,11 +184,14 @@ internal object IosWebSearch {
             val scheme = url?.scheme?.lowercase()
             val host = url?.host?.lowercase().orEmpty()
             val isMainFrame = decidePolicyForNavigationAction.targetFrame?.isMainFrame() != false
-            val allowed = scheme == "https" && host.isNotEmpty() && (!isMainFrame || when (engine) {
-                IosWebSearchEngine.DUCKDUCKGO -> host == "duckduckgo.com" || host.endsWith(".duckduckgo.com")
-                IosWebSearchEngine.GOOGLE -> host == "google.com" || host.endsWith(".google.com") ||
-                    GOOGLE_REGIONAL_HOST.matches(host)
-            })
+            val allowed = scheme == "https" &&
+                host.isNotEmpty() &&
+                !com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isDisallowedLocalOrPrivateHost(host) &&
+                (!isMainFrame || when (engine) {
+                    IosWebSearchEngine.DUCKDUCKGO -> host == "duckduckgo.com" || host.endsWith(".duckduckgo.com")
+                    IosWebSearchEngine.GOOGLE -> host == "google.com" || host.endsWith(".google.com") ||
+                        GOOGLE_REGIONAL_HOST.matches(host)
+                })
             decisionHandler(
                 if (allowed) WKNavigationActionPolicy.WKNavigationActionPolicyAllow
                 else WKNavigationActionPolicy.WKNavigationActionPolicyCancel,

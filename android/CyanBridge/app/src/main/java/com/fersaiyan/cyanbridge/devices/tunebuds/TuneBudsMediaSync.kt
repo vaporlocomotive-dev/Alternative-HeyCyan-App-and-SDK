@@ -178,11 +178,14 @@ class TuneBudsMediaSync(
     private val context: Context? = null,
 ) {
     companion object {
+        private const val MAX_MANIFEST_BYTES = 4 * 1024 * 1024
         private const val MAX_MEDIA_FILE_BYTES = 2L * 1024L * 1024L * 1024L
         private val CLIENT = OkHttpClient.Builder()
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(120, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
     }
 
@@ -401,7 +404,20 @@ class TuneBudsMediaSync(
 
     private suspend fun getText(url: String): String = withResponse(mediaRequest(url)) { response ->
         if (!response.isSuccessful) throw IOException("TuneBuds HTTP ${response.code} for media.config")
-        response.body?.string() ?: throw IOException("TuneBuds returned an empty media.config")
+        val body = response.body ?: throw IOException("TuneBuds returned an empty media.config")
+        val out = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(16 * 1024)
+        body.byteStream().use { input ->
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                if (out.size() + read > MAX_MANIFEST_BYTES) {
+                    throw IOException("TuneBuds media.config exceeded $MAX_MANIFEST_BYTES bytes")
+                }
+                out.write(buffer, 0, read)
+            }
+        }
+        out.toByteArray().decodeToString()
     }
 
     private fun mediaRequest(url: String): Request = Request.Builder().url(url)
@@ -447,8 +463,12 @@ class TuneBudsMediaSync(
         val trimmed = value.trim()
         val uri = java.net.URI(trimmed)
         require(uri.scheme == "http" || uri.scheme == "https") { "TuneBuds returned an invalid media server address" }
-        trimmed.toHttpUrl() // Validate host, port and HTTP syntax before construction.
+        val httpUrl = trimmed.toHttpUrl() // Validate host, port and HTTP syntax before construction.
         require(uri.rawUserInfo == null && uri.rawFragment == null) { "Invalid TuneBuds media server address" }
+        val host = httpUrl.host
+        require(UrlSecurityPolicy.isRfc1918PrivateIpv4(host) || host == "127.0.0.1") {
+            "TuneBuds media server must be a private local IPv4 address"
+        }
         // Match MediaDownloadManager's URI.getPort() fallback, not OkHttp's port 80.
         // Preserve explicit :80 across repeated normalization (OkHttp removes it).
         val authority = uri.rawAuthority + if (uri.port == -1) ":8080" else ""

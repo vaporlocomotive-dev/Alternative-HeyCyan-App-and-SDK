@@ -302,10 +302,7 @@ object WebSearchAssist {
             val lead = answer.ifBlank { null }?.let { raw ->
                 if (engine != WebSearchEngine.GOOGLE) return@let raw
                 AiOverviewChips.strip(raw).also { stripped ->
-                    // Public result text: shows the chip formats live pages use (debug level only).
-                    Log.d(TAG, "AI Overview lead tail='${raw.trim().takeLast(60)}'")
-                    Log.d(TAG, "AI Overview text='${page.overviewText.replace("\n", " ⏎ ")}'")
-                    if (stripped != raw.trim()) Log.d(TAG, "AI Overview chips stripped raw='${raw.trim().take(600)}' answer='${stripped.take(600)}'")
+                    Log.d(TAG, "AI Overview processed rawChars=${raw.trim().length} strippedChars=${stripped.length}")
                 }
             }
             Result(
@@ -327,10 +324,14 @@ object WebSearchAssist {
                     "engine=$engine queryChars=${query.length} answer=${it.answer != null} infoBox=${it.infoBox != null} " +
                         "snippets=${it.snippets.size} failure=${it.failure} ${loadError.orEmpty()} ms=${it.elapsedMs}",
                 )
-                if (it.answer == null && it.infoBox == null) it.snippets.forEach { r -> Log.d(TAG, "result: ${r.take(300)}") }
                 if (!it.foundSomething) {
-                    // What the page showed instead (consent page, layout change, ...).
-                    pageExcerpt(web)?.let { excerpt -> Log.i(TAG, "nothing read; url=${web.url} page='$excerpt'") }
+                    // Log host/path and excerpt length only; web.url query and body can echo the user's search query.
+                    val safeLocation = web.url?.let { rawUrl ->
+                        runCatching { Uri.parse(rawUrl) }.getOrNull()?.let { u -> "${u.host.orEmpty()}${u.path.orEmpty()}" }
+                    }.orEmpty()
+                    pageExcerpt(web)?.let { excerpt ->
+                        Log.i(TAG, "nothing read; location=$safeLocation excerptChars=${excerpt.length}")
+                    }
                 }
             }
         } finally {
@@ -395,6 +396,11 @@ internal object WebSearchUrlPolicy {
         }
     }
 
-    fun isAllowedSubresource(uri: Uri?): Boolean =
-        uri != null && uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank()
+    fun isAllowedSubresource(uri: Uri?): Boolean {
+        val raw = uri?.toString() ?: return false
+        if (!com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isHttpsUrl(raw)) return false
+        val host = uri.host?.trim()?.lowercase()?.trimEnd('.').orEmpty()
+        if (host.isEmpty()) return false
+        return !com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isDisallowedLocalOrPrivateHost(host)
+    }
 }

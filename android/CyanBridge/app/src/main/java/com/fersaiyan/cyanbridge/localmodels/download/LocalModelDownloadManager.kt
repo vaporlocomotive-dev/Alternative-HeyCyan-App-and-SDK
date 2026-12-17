@@ -177,6 +177,17 @@ class LocalModelDownloadManager(
                 throw IllegalStateException("Not enough free space to download this model")
             }
 
+            val maxStreamBytes = if (!entry.sha256.isNullOrBlank() && entry.sizeBytes > 0L) {
+                entry.sizeBytes
+            } else if (serverContentLength > 0L) {
+                serverContentLength
+            } else {
+                16L * 1024L * 1024L * 1024L
+            }
+            if (serverContentLength > maxStreamBytes) {
+                throw IllegalStateException("Download exceeds expected size ($serverContentLength > $maxStreamBytes bytes)")
+            }
+
             body.byteStream().use { input ->
                 FileOutputStream(tmpFile).use { output ->
                     val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
@@ -190,8 +201,11 @@ class LocalModelDownloadManager(
 
                         val n = input.read(buffer)
                         if (n <= 0) break
-                        output.write(buffer, 0, n)
                         downloaded += n
+                        if (downloaded > maxStreamBytes) {
+                            throw IllegalStateException("Download exceeded maximum expected size ($maxStreamBytes bytes)")
+                        }
+                        output.write(buffer, 0, n)
                         onProgress(
                             LocalModelDownloadProgress(
                                 modelId = entry.id,

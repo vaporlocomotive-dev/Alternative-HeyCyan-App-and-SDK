@@ -56,6 +56,25 @@ final class ModelDownloadSession: NSObject, ModelDownloadBridge, URLSessionDownl
         /// The `.part` path, relative to the app's home directory when inside it (the container path can change).
         var part: String
         var url: String
+        /// Persisted so a background relaunch after termination never writes resume data for authenticated downloads.
+        var authenticated: Bool
+
+        init(part: String, url: String, authenticated: Bool) {
+            self.part = part
+            self.url = url
+            self.authenticated = authenticated
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case part, url, authenticated
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            part = try container.decode(String.self, forKey: .part)
+            url = try container.decode(String.self, forKey: .url)
+            authenticated = try container.decodeIfPresent(Bool.self, forKey: .authenticated) ?? false
+        }
     }
 
     private struct Outcome: Codable {
@@ -117,7 +136,7 @@ final class ModelDownloadSession: NSObject, ModelDownloadBridge, URLSessionDownl
         }
         task.taskDescription = modelId
         locked {
-            records[modelId] = Record(part: Self.storable(partPath), url: url)
+            records[modelId] = Record(part: Self.storable(partPath), url: url, authenticated: !authorization.isEmpty)
             outcomes[modelId] = nil
             authorizations[modelId] = authorization
             userCancelled.remove(modelId)
@@ -228,9 +247,17 @@ final class ModelDownloadSession: NSObject, ModelDownloadBridge, URLSessionDownl
         var message = ""
         var interrupted = false
         if let error = error as NSError? {
-            let (cancelledByUser, hasAuthorization, recordUrl): (Bool, Bool, String?) = locked {
-                (userCancelled.contains(modelId), !(authorizations[modelId]?.isEmpty ?? true), records[modelId]?.url)
+            let (cancelledByUser, recordAuthenticated, hasMemoryAuth, recordUrl): (Bool, Bool, Bool, String?) = locked {
+                (
+                    userCancelled.contains(modelId),
+                    records[modelId]?.authenticated ?? false,
+                    !(authorizations[modelId]?.isEmpty ?? true),
+                    records[modelId]?.url
+                )
             }
+            let hasRequestAuth = task.originalRequest?.value(forHTTPHeaderField: "Authorization") != nil
+                || task.currentRequest?.value(forHTTPHeaderField: "Authorization") != nil
+            let hasAuthorization = recordAuthenticated || hasMemoryAuth || hasRequestAuth
             let resumeData = error.userInfo[NSURLSessionDownloadTaskResumeData] as? Data
             // Do not write resume data to disk when an Authorization header was used: URLSession
             // embeds the serialized URLRequest (and its Bearer token) inside resume data plists.

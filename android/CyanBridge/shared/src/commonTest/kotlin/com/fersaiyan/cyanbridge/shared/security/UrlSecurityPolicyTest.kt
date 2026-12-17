@@ -134,4 +134,37 @@ class UrlSecurityPolicyTest {
             assertFalse(secretKey in filtered, "Expected $secretKey to be stripped")
         }
     }
+
+    @Test
+    fun wssAndPublicHttpsPoliciesRejectCleartextUserinfoAndPrivateHosts() {
+        assertTrue(UrlSecurityPolicy.isWssUrl("wss://generativelanguage.googleapis.com/ws/live?access_token=abc"))
+        assertTrue(UrlSecurityPolicy.isWssUrl("wss://g/ws"))
+        assertFalse(UrlSecurityPolicy.isWssUrl("ws://generativelanguage.googleapis.com/ws/live"))
+        assertFalse(UrlSecurityPolicy.isWssUrl("https://generativelanguage.googleapis.com/ws/live"))
+        assertFalse(UrlSecurityPolicy.isWssUrl("wss://user:pass@generativelanguage.googleapis.com/ws"))
+        assertFalse(UrlSecurityPolicy.isWssUrl("wss://evil\\@generativelanguage.googleapis.com/ws"))
+
+        assertTrue(UrlSecurityPolicy.isPublicHttpsUrl("https://cdn.example.com/guide/loop.mp4"))
+        for (bad in listOf(
+            "http://cdn.example.com/guide/loop.mp4",
+            "https://user:pass@cdn.example.com/guide/loop.mp4",
+            "https://localhost/loop.mp4",
+            "https://sub.localhost/loop.mp4",
+            "https://glasses.local/loop.mp4",
+            "https://127.0.0.1/loop.mp4",
+            "https://192.168.1.1/loop.mp4",
+            "https://10.0.0.1/loop.mp4",
+            "https://172.16.0.1/loop.mp4",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://100.64.0.1/loop.mp4",
+            "https://[::1]/loop.mp4",
+            "https://[fe80::1]/loop.mp4",
+            "https://[fc00::1]/loop.mp4",
+            "https://[::ffff:127.0.0.1]/loop.mp4",
+            "https://abc.mmplugin.androidplatform.net/index.html",
+            "https://abc.mentra-miniapp.androidplatform.net/index.html",
+        )) {
+            assertFalse(UrlSecurityPolicy.isPublicHttpsUrl(bad), "Expected $bad to be rejected")
+        }
+    }
 }
