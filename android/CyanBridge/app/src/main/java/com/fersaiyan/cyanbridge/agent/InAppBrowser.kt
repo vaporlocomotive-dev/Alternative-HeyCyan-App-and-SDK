@@ -6,10 +6,8 @@ import android.net.Uri
 import androidx.browser.customtabs.CustomTabsIntent
 
 object InAppBrowser {
-    internal fun isAllowedBrowserUrl(url: String): Boolean {
-        val scheme = Uri.parse(url.trim()).scheme?.lowercase()
-        return scheme == "https" || scheme == "http"
-    }
+    internal fun isAllowedBrowserUrl(url: String): Boolean =
+        com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isHttpOrHttpsUrl(url)
 
     fun open(context: Context, url: String) {
         val trimmed = url.trim()

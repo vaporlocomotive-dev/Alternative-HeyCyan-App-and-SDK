@@ -332,7 +332,7 @@ internal class IosProSpokenBrain(
             is Outcome.Reply -> {
                 val (modelReply, heard) = SpokenDecisionInstructions.splitHeard(outcome.text)
                 turn.heard = heard
-                PlatformLogger.i(TAG, "Pro heard: ${heard ?: "(no [heard] line)"}")
+                PlatformLogger.i(TAG, "Pro heard: ${if (heard != null) "${heard.length} chars" else "(no [heard] line)"}")
                 val override = heardOverride(heard, modelReply)
                 // The flow acts on the route as soon as the streamed tag is complete, and an answer is already speaking:
                 // a SMART replacement found on the last ([heard]) line can then only keep its side effects.

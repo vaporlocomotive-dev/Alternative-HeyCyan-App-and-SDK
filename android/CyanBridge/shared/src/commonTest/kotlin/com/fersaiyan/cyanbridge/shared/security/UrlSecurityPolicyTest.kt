@@ -13,6 +13,8 @@ class UrlSecurityPolicyTest {
 
         assertFalse(UrlSecurityPolicy.isHttpsUrl("http://cyanbridgelabs.com/checkout"))
         assertFalse(UrlSecurityPolicy.isHttpsUrl("https://user:pass@cyanbridgelabs.com/checkout"))
+        assertFalse(UrlSecurityPolicy.isHttpOrHttpsUrl("https://user:pass@cyanbridgelabs.com/plugins"))
+        assertFalse(UrlSecurityPolicy.isHttpOrHttpsUrl("http://cyanbridgelabs.com@evil.example/plugins"))
         assertFalse(UrlSecurityPolicy.isHttpOrHttpsUrl("javascript:alert(1)"))
         assertFalse(UrlSecurityPolicy.isHttpOrHttpsUrl("tel:+15551234567"))
         assertFalse(UrlSecurityPolicy.isHttpOrHttpsUrl("itms-services://?action=download-manifest"))
@@ -165,9 +167,18 @@ class UrlSecurityPolicyTest {
             "http://cdn.example.com/guide/loop.mp4",
             "https://user:pass@cdn.example.com/guide/loop.mp4",
             "https://localhost/loop.mp4",
+            "https://localhost./loop.mp4",
             "https://sub.localhost/loop.mp4",
             "https://glasses.local/loop.mp4",
             "https://127.0.0.1/loop.mp4",
+            "https://127.1/loop.mp4",
+            "https://10.1/loop.mp4",
+            "https://192.168.1/loop.mp4",
+            "https://0177.0.0.1/loop.mp4",
+            "https://0x7f.0.0.1/loop.mp4",
+            "https://0x7f000001/loop.mp4",
+            "https://2130706433/loop.mp4",
+            "https://2852039166/loop.mp4",
             "https://192.168.1.1/loop.mp4",
             "https://10.0.0.1/loop.mp4",
             "https://172.16.0.1/loop.mp4",
@@ -176,11 +187,33 @@ class UrlSecurityPolicyTest {
             "https://[::1]/loop.mp4",
             "https://[fe80::1]/loop.mp4",
             "https://[fc00::1]/loop.mp4",
+            "https://[fd12:3456::1]/loop.mp4",
             "https://[::ffff:127.0.0.1]/loop.mp4",
+            "https://[0:0:0:0:0:ffff:127.0.0.1]/loop.mp4",
+            "https://[0:0:0:0:0:ffff:7f00:1]/loop.mp4",
+            "https://[::127.0.0.1]/loop.mp4",
+            "https://[::ffff:0:169.254.169.254]/loop.mp4",
+            "https://[64:ff9b::127.0.0.1]/loop.mp4",
+            "https://[64:ff9b:1::10.0.0.1]/loop.mp4",
+            "https://[2002:7f00:1::]/loop.mp4",
             "https://abc.mmplugin.androidplatform.net/index.html",
             "https://abc.mentra-miniapp.androidplatform.net/index.html",
         )) {
             assertFalse(UrlSecurityPolicy.isPublicHttpsUrl(bad), "Expected $bad to be rejected")
+            assertFalse(
+                UrlSecurityPolicy.isSafeRedirectTarget(
+                    fromUrl = "https://cyanbridgelabs.com/file",
+                    toUrl = bad,
+                    allowCrossOriginHttps = true,
+                ),
+                "Expected redirect target $bad to be rejected",
+            )
         }
+
+        // Public IPv6 and strict dotted-quad parser contract remain intact.
+        assertTrue(UrlSecurityPolicy.isPublicHttpsUrl("https://[2606:4700:4700::1111]/loop.mp4"))
+        assertTrue(UrlSecurityPolicy.isPublicHttpsUrl("https://[::ffff:8.8.8.8]/loop.mp4"))
+        assertFalse(UrlSecurityPolicy.isRfc1918PrivateIpv4("012.0.0.1"))
+        assertFalse(UrlSecurityPolicy.isRfc1918PrivateIpv4("10.1"))
     }
 }

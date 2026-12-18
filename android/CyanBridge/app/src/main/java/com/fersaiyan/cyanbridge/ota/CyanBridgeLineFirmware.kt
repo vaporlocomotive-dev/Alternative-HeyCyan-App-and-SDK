@@ -95,9 +95,8 @@ internal fun parseCyanBridgeLineResponse(
 
 private fun isAllowedDownloadUrl(url: String?, debugBuild: Boolean): Boolean {
     if (url == null) return false
-    val parsed = runCatching { URL(url) }.getOrNull() ?: return false
-    if (parsed.host.isNullOrBlank()) return false
-    return parsed.protocol.equals("https", ignoreCase = true) || allowsDebugLocalHttp(url, debugBuild)
+    return com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isPublicHttpsUrl(url) ||
+        allowsDebugLocalHttp(url, debugBuild)
 }
 
 /** True when [file] is exactly the image the server described (size first, then SHA-256). */

@@ -4,10 +4,10 @@ package com.fersaiyan.cyanbridge.shared.security
  * Shared URL, host, and filename validation rules used across Android and iOS.
  */
 object UrlSecurityPolicy {
-    /** True only for well-formed `http://` or `https://` URLs without control characters or backslashes. */
+    /** True only for well-formed `http://` or `https://` URLs without userinfo, control characters, or backslashes. */
     fun isHttpOrHttpsUrl(rawUrl: String?): Boolean {
         val parsed = parseHttpAuthority(rawUrl) ?: return false
-        return parsed.scheme == "http" || parsed.scheme == "https"
+        return !parsed.hasUserInfo && (parsed.scheme == "http" || parsed.scheme == "https")
     }
 
     /** True only for well-formed `https://` URLs without userinfo, control characters, or backslashes. */
@@ -34,9 +34,9 @@ object UrlSecurityPolicy {
         if (lower == "localhost" || lower.endsWith(".localhost") || lower.endsWith(".local")) return true
         if (lower == "mmplugin.androidplatform.net" || lower.endsWith(".mmplugin.androidplatform.net")) return true
         if (lower == "mentra-miniapp.androidplatform.net" || lower.endsWith(".mentra-miniapp.androidplatform.net")) return true
-        val octets = parseIpv4Octets(lower)
+        val octets = parseNonCanonicalIpv4Octets(lower)
         if (octets != null) return isDisallowedIpv4(octets)
-        if (':' in lower) return isDisallowedIpv6Literal(lower)
+        if (':' in lower) return parseIpv6Bytes(lower)?.let(::isDisallowedIpv6Bytes) ?: true
         return false
     }
 
@@ -186,35 +186,169 @@ object UrlSecurityPolicy {
         return false
     }
 
-    private fun isDisallowedIpv6Literal(raw: String): Boolean {
-        val noZone = raw.substringBefore('%').lowercase()
-        if (noZone.isEmpty()) return true
-        if (noZone == "::" || noZone == "::1") return true
-        // IPv4-mapped IPv6 addresses such as ::ffff:127.0.0.1 or ::ffff:7f00:1
-        val v4MappedPrefix = "::ffff:"
-        if (noZone.startsWith(v4MappedPrefix)) {
-            val tail = noZone.removePrefix(v4MappedPrefix)
-            parseIpv4Octets(tail)?.let { return isDisallowedIpv4(it) }
-            val hexParts = tail.split(':')
-            if (hexParts.size == 2) {
-                val hi = hexParts[0].toIntOrNull(16)
-                val lo = hexParts[1].toIntOrNull(16)
-                if (hi != null && lo != null && hi in 0..0xFFFF && lo in 0..0xFFFF) {
-                    return isDisallowedIpv4(intArrayOf(hi ushr 8, hi and 0xFF, lo ushr 8, lo and 0xFF))
-                }
-            }
-            return true
+    /**
+     * Parses POSIX `inet_aton`-style IPv4 literals (1..4 dot-separated decimal, `0`-octal, or `0x`-hex parts)
+     * into 4 octets so SSRF host checks match OS resolvers.
+     */
+    internal fun parseNonCanonicalIpv4Octets(raw: String?): IntArray? {
+        val value = raw?.trim().orEmpty()
+        if (value.isEmpty()) return null
+        val parts = value.split('.')
+        if (parts.size !in 1..4) return null
+        val values = LongArray(parts.size)
+        for (i in parts.indices) {
+            values[i] = parseIpv4Atom(parts[i]) ?: return null
         }
-        val firstHextet = noZone.substringBefore(':').ifEmpty { "0" }.toIntOrNull(16) ?: return true
+        return when (values.size) {
+            1 -> intArrayOf(
+                ((values[0] ushr 24) and 0xFFL).toInt(),
+                ((values[0] ushr 16) and 0xFFL).toInt(),
+                ((values[0] ushr 8) and 0xFFL).toInt(),
+                (values[0] and 0xFFL).toInt(),
+            )
+            2 -> {
+                if (values[0] > 0xFFL || values[1] > 0xFFFFFFL) return null
+                intArrayOf(
+                    values[0].toInt(),
+                    ((values[1] ushr 16) and 0xFFL).toInt(),
+                    ((values[1] ushr 8) and 0xFFL).toInt(),
+                    (values[1] and 0xFFL).toInt(),
+                )
+            }
+            3 -> {
+                if (values[0] > 0xFFL || values[1] > 0xFFL || values[2] > 0xFFFFL) return null
+                intArrayOf(
+                    values[0].toInt(),
+                    values[1].toInt(),
+                    ((values[2] ushr 8) and 0xFFL).toInt(),
+                    (values[2] and 0xFFL).toInt(),
+                )
+            }
+            else -> {
+                if (values.any { it > 0xFFL }) return null
+                intArrayOf(values[0].toInt(), values[1].toInt(), values[2].toInt(), values[3].toInt())
+            }
+        }
+    }
+
+    private fun parseIpv4Atom(part: String): Long? {
+        if (part.isEmpty()) return null
+        val (radix, digits) = when {
+            part.startsWith("0x") || part.startsWith("0X") -> 16 to part.substring(2)
+            part.length > 1 && part.startsWith('0') -> 8 to part.substring(1)
+            else -> 10 to part
+        }
+        if (digits.isEmpty()) return null
+        var acc = 0L
+        for (ch in digits) {
+            val digit = when (ch) {
+                in '0'..'7' -> ch - '0'
+                in '8'..'9' -> if (radix == 8) return null else ch - '0'
+                in 'a'..'f' -> if (radix == 16) 10 + (ch - 'a') else return null
+                in 'A'..'F' -> if (radix == 16) 10 + (ch - 'A') else return null
+                else -> return null
+            }
+            acc = acc * radix + digit
+            if (acc > 0xFFFFFFFFL) return null
+        }
+        return acc
+    }
+
+    private fun parseIpv6Bytes(raw: String): IntArray? {
+        val noZone = raw.substringBefore('%').lowercase()
+        if (noZone.isEmpty()) return null
+        val doubleColon = noZone.indexOf("::")
+        if (doubleColon != -1 && noZone.indexOf("::", doubleColon + 2) != -1) return null
+
+        val headParts: List<String>
+        val tailParts: List<String>
+        val hasCompression = doubleColon != -1
+        if (!hasCompression) {
+            headParts = noZone.split(':')
+            tailParts = emptyList()
+        } else {
+            val headRaw = noZone.substring(0, doubleColon)
+            val tailRaw = noZone.substring(doubleColon + 2)
+            headParts = if (headRaw.isEmpty()) emptyList() else headRaw.split(':')
+            tailParts = if (tailRaw.isEmpty()) emptyList() else tailRaw.split(':')
+        }
+
+        val headHextets = parseIpv6Side(headParts, allowEmbeddedIpv4 = !hasCompression) ?: return null
+        val tailHextets = parseIpv6Side(tailParts, allowEmbeddedIpv4 = hasCompression && tailParts.isNotEmpty()) ?: return null
+        val total = headHextets.size + tailHextets.size
+        if (hasCompression) {
+            if (total >= 8) return null
+        } else {
+            if (total != 8) return null
+        }
+
+        val hextets = IntArray(8)
+        var outIdx = 0
+        for (h in headHextets) hextets[outIdx++] = h
+        if (hasCompression) {
+            repeat(8 - total) { hextets[outIdx++] = 0 }
+        }
+        for (h in tailHextets) hextets[outIdx++] = h
+
+        val bytes = IntArray(16)
+        for (i in 0 until 8) {
+            bytes[i * 2] = (hextets[i] ushr 8) and 0xFF
+            bytes[i * 2 + 1] = hextets[i] and 0xFF
+        }
+        return bytes
+    }
+
+    private fun parseIpv6Side(parts: List<String>, allowEmbeddedIpv4: Boolean): List<Int>? {
+        if (parts.isEmpty()) return emptyList()
+        val result = ArrayList<Int>(parts.size + 1)
+        for (i in parts.indices) {
+            val part = parts[i]
+            if (part.isEmpty()) return null
+            if (allowEmbeddedIpv4 && i == parts.lastIndex && '.' in part) {
+                val v4 = parseIpv4Octets(part) ?: return null
+                result.add((v4[0] shl 8) or v4[1])
+                result.add((v4[2] shl 8) or v4[3])
+            } else {
+                if (part.length > 4 || !part.all { it in '0'..'9' || it in 'a'..'f' }) return null
+                result.add(part.toIntOrNull(16) ?: return null)
+            }
+        }
+        return result
+    }
+
+    private fun isDisallowedIpv6Bytes(bytes: IntArray): Boolean {
+        if (bytes.size != 16) return true
+        // Unspecified (::) and loopback (::1)
+        if ((0..14).all { bytes[it] == 0 } && (bytes[15] == 0 || bytes[15] == 1)) return true
         // Unique Local fc00::/7, Link-local fe80::/10, Site-local fec0::/10, Multicast ff00::/8
-        if ((firstHextet and 0xFE00) == 0xFC00) return true
-        if ((firstHextet and 0xFFC0) == 0xFE80) return true
-        if ((firstHextet and 0xFFC0) == 0xFEC0) return true
-        if ((firstHextet and 0xFF00) == 0xFF00) return true
-        // All-zeros except last hextet (e.g. 0:0:0:0:0:0:0:1 or 0:0:0:0:0:0:0:0)
-        val parts = noZone.split(':')
-        if (parts.all { it.isEmpty() || it.toIntOrNull(16) == 0 }) return true
-        if (parts.dropLast(1).all { it.isEmpty() || it.toIntOrNull(16) == 0 } && parts.last().toIntOrNull(16) == 1) return true
+        if ((bytes[0] and 0xFE) == 0xFC) return true
+        if (bytes[0] == 0xFE && (bytes[1] and 0xC0) == 0x80) return true
+        if (bytes[0] == 0xFE && (bytes[1] and 0xC0) == 0xC0) return true
+        if (bytes[0] == 0xFF) return true
+
+        val embeddedIpv4 = intArrayOf(bytes[12], bytes[13], bytes[14], bytes[15])
+        // IPv4-compatible ::/96
+        if ((0..11).all { bytes[it] == 0 }) return isDisallowedIpv4(embeddedIpv4)
+        // IPv4-mapped ::ffff:0:0/96
+        if ((0..9).all { bytes[it] == 0 } && bytes[10] == 0xFF && bytes[11] == 0xFF) {
+            return isDisallowedIpv4(embeddedIpv4)
+        }
+        // IPv4-translated ::ffff:0:0:0/96
+        if ((0..7).all { bytes[it] == 0 } && bytes[8] == 0xFF && bytes[9] == 0xFF && bytes[10] == 0 && bytes[11] == 0) {
+            return isDisallowedIpv4(embeddedIpv4)
+        }
+        // NAT64 well-known 64:ff9b::/96 and local-use 64:ff9b:1::/48
+        if (bytes[0] == 0x00 && bytes[1] == 0x64 && bytes[2] == 0xFF && bytes[3] == 0x9B &&
+            bytes[4] == 0 && (bytes[5] == 0 || bytes[5] == 1)
+        ) {
+            if ((bytes[5] == 0 && (6..11).all { bytes[it] == 0 }) || bytes[5] == 1) {
+                return isDisallowedIpv4(embeddedIpv4)
+            }
+        }
+        // 6to4 2002::/16 (embeds IPv4 in bytes 2..5)
+        if (bytes[0] == 0x20 && bytes[1] == 0x02) {
+            return isDisallowedIpv4(intArrayOf(bytes[2], bytes[3], bytes[4], bytes[5]))
+        }
         return false
     }
 

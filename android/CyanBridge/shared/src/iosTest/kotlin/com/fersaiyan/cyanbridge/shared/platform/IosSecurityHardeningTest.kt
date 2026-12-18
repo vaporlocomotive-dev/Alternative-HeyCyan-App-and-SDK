@@ -92,6 +92,28 @@ class IosSecurityHardeningTest {
     }
 
     @Test
+    fun httpsCdnRedirectDelegateBlocksNonCanonicalIpAndExpandedIpv6SsrfTargets() {
+        val delegate = HttpsCdnDownloadSession.HttpsCdnRedirectDelegate()
+        val from = NSURL(string = "https://huggingface.co/org/model/resolve/main/model.litertlm")
+        val response = NSHTTPURLResponse(uRL = from, statusCode = 302, HTTPVersion = "HTTP/1.1", headerFields = null)!!
+
+        for (ssrfUrl in listOf(
+            "https://127.1/secret",
+            "https://0177.0.0.1/secret",
+            "https://0x7f000001/secret",
+            "https://2130706433/secret",
+            "https://[0:0:0:0:0:ffff:127.0.0.1]/secret",
+            "https://[64:ff9b::169.254.169.254]/latest/meta-data/",
+        )) {
+            val request = NSMutableURLRequest(NSURL(string = ssrfUrl))
+            val task = NSURLSession.sharedSession.dataTaskWithRequest(request)
+            var delivered: NSURLRequest? = request
+            delegate.URLSession(NSURLSession.sharedSession, task, response, request) { delivered = it }
+            assertNull(delivered, "Expected $ssrfUrl redirect to be refused")
+        }
+    }
+
+    @Test
     fun emptyNsDataConvertsSafelyToEmptyByteArray() {
         val empty = NSData()
         assertTrue(empty.toKotlinBytes().isEmpty())

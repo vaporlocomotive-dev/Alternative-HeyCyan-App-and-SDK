@@ -952,7 +952,7 @@ object IosLocalModels {
             val results = found.getOrNull().orEmpty().sortedBy { !IosDeviceCapability.assess(it).supported }
             PlatformLogger.i(
                 TAG,
-                "Search \"$trimmed\": ${found.exceptionOrNull()?.message ?: results.joinToString { "${it.displayName} ${formatSize(it.sizeBytes)}" }}",
+                "Search (queryChars=${trimmed.length}): ${found.exceptionOrNull()?.message ?: results.joinToString { "${it.displayName} ${formatSize(it.sizeBytes)}" }}",
             )
             val status = found.exceptionOrNull()?.let { getString(Res.string.i18n_ios_models_search_failed, it.message.toString()) }
                 ?: if (results.isEmpty()) {

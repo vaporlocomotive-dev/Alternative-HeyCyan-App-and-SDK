@@ -363,20 +363,9 @@ internal object MiniappHttpSecurityPolicy {
     const val MAX_REDIRECTS = 5
 
     fun isDisallowedHost(host: String): Boolean {
+        if (UrlSecurityPolicy.isDisallowedLocalOrPrivateHost(host)) return true
         val raw = host.trim().lowercase().trimEnd('.')
-        if (raw.isEmpty()) return true
         val lower = if (raw.startsWith("[") && raw.endsWith("]") && raw.length > 2) raw.substring(1, raw.length - 1) else raw
-        if (lower.isEmpty()) return true
-        if (lower == "localhost" || lower.endsWith(".localhost") || lower.endsWith(".local")) return true
-        if (lower == "mmplugin.androidplatform.net" || lower.endsWith(".mmplugin.androidplatform.net")) return true
-        if (lower == "mentra-miniapp.androidplatform.net" || lower.endsWith(".mentra-miniapp.androidplatform.net")) return true
-        if (UrlSecurityPolicy.isRfc1918PrivateIpv4(lower)) return true
-        // Catch IPv4 literals (loopback, 0.0.0.0/8, link-local, CGNAT, reserved) and IPv6 literals without DNS.
-        val octets = UrlSecurityPolicy.parseIpv4Octets(lower)
-        if (octets != null) {
-            val addr = runCatching { InetAddress.getByAddress(byteArrayOf(octets[0].toByte(), octets[1].toByte(), octets[2].toByte(), octets[3].toByte())) }.getOrNull()
-            if (addr == null || isDisallowedAddress(addr)) return true
-        }
         if (':' in lower) {
             val addr = runCatching { InetAddress.getByName(lower) }.getOrNull()
             if (addr == null || isDisallowedAddress(addr)) return true

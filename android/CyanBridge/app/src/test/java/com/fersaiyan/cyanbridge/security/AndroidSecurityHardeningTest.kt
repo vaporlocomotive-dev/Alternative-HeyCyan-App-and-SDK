@@ -733,4 +733,78 @@ class AndroidSecurityHardeningTest {
         assertFalse(com.fersaiyan.cyanbridge.ui.isAllowedTaskerProjectUrl("https://169.254.169.254/latest/meta-data/"))
         assertFalse(com.fersaiyan.cyanbridge.ui.isAllowedTaskerProjectUrl("https://user:pass@taskernet.com/project.prj.xml"))
     }
+
+    @Test
+    fun miniappBrowserAndFirmwarePoliciesRejectNonCanonicalIpsUserinfoAndSsrfRedirects() {
+        for (badHost in listOf(
+            "127.1",
+            "0177.0.0.1",
+            "0x7f000001",
+            "2130706433",
+            "0:0:0:0:0:ffff:127.0.0.1",
+            "64:ff9b::169.254.169.254",
+        )) {
+            assertTrue("Expected $badHost blocked in MiniappHttpSecurityPolicy", MiniappHttpSecurityPolicy.isDisallowedHost(badHost))
+        }
+
+        assertTrue(com.fersaiyan.cyanbridge.agent.InAppBrowser.isAllowedBrowserUrl("https://cyanbridgelabs.com/docs"))
+        assertTrue(com.fersaiyan.cyanbridge.agent.InAppBrowser.isAllowedBrowserUrl("http://192.168.31.1/media.config"))
+        assertFalse(com.fersaiyan.cyanbridge.agent.InAppBrowser.isAllowedBrowserUrl("https://user:pass@cyanbridgelabs.com/docs"))
+        assertFalse(com.fersaiyan.cyanbridge.agent.InAppBrowser.isAllowedBrowserUrl("https://cyanbridgelabs.com@evil.example/docs"))
+        assertFalse(com.fersaiyan.cyanbridge.agent.InAppBrowser.isAllowedBrowserUrl("https://evil.example\\@cyanbridgelabs.com"))
+
+        val origin = "https://cyanbridgelabs.com/api/firmware/file.swu"
+        assertTrue(com.fersaiyan.cyanbridge.ota.isAllowedFirmwareDownloadUrl(origin, debugBuild = false))
+        assertFalse(com.fersaiyan.cyanbridge.ota.isAllowedFirmwareDownloadUrl("https://127.1/file.swu", debugBuild = false))
+        assertFalse(com.fersaiyan.cyanbridge.ota.isAllowedFirmwareDownloadUrl("https://user:pass@cyanbridgelabs.com/file.swu", debugBuild = false))
+
+        assertTrue(
+            com.fersaiyan.cyanbridge.ota.isAllowedFirmwareRedirect(
+                origin,
+                "https://cdn.cyanbridgelabs.com/fw/file.swu",
+                debugBuild = false,
+            ),
+        )
+        assertFalse(
+            com.fersaiyan.cyanbridge.ota.isAllowedFirmwareRedirect(
+                origin,
+                "http://cdn.cyanbridgelabs.com/fw/file.swu",
+                debugBuild = false,
+            ),
+        )
+        assertFalse(
+            com.fersaiyan.cyanbridge.ota.isAllowedFirmwareRedirect(
+                origin,
+                "https://169.254.169.254/latest/meta-data/",
+                debugBuild = false,
+            ),
+        )
+        assertFalse(
+            com.fersaiyan.cyanbridge.ota.isAllowedFirmwareRedirect(
+                origin,
+                "https://[0:0:0:0:0:ffff:127.0.0.1]/secret",
+                debugBuild = false,
+            ),
+        )
+
+        val npuOrigin = "https://github.com/FerSaiyan/CyanBridge/releases/download/qairt/libQnnHtpV79Skel.so"
+        assertTrue(
+            com.fersaiyan.cyanbridge.localmodels.engine.QnnSkels.isAllowedDownloadRedirect(
+                npuOrigin,
+                "https://objects.githubusercontent.com/github-production-release-asset/123",
+            ),
+        )
+        assertFalse(
+            com.fersaiyan.cyanbridge.localmodels.engine.QnnSkels.isAllowedDownloadRedirect(
+                npuOrigin,
+                "http://objects.githubusercontent.com/asset",
+            ),
+        )
+        assertFalse(
+            com.fersaiyan.cyanbridge.localmodels.engine.QnnSkels.isAllowedDownloadRedirect(
+                npuOrigin,
+                "https://2130706433/secret",
+            ),
+        )
+    }
 }

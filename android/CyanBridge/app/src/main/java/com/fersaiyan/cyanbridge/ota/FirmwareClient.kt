@@ -107,6 +107,30 @@ internal fun firmwarePatchUnavailableMessage(
         .ifBlank { DEFAULT_PATCH_UNAVAILABLE_MESSAGE }
 }
 
+internal fun isAllowedFirmwareDownloadUrl(
+    url: String?,
+    debugBuild: Boolean = com.fersaiyan.cyanbridge.BuildConfig.DEBUG,
+): Boolean =
+    com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isPublicHttpsUrl(url) ||
+        (url != null && allowsDebugLocalHttp(url, debugBuild))
+
+internal fun isAllowedFirmwareRedirect(
+    fromUrl: String,
+    toUrl: String?,
+    debugBuild: Boolean = com.fersaiyan.cyanbridge.BuildConfig.DEBUG,
+): Boolean {
+    if (toUrl == null) return false
+    if (com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isSafeRedirectTarget(
+            fromUrl = fromUrl,
+            toUrl = toUrl,
+            allowCrossOriginHttps = true,
+        )
+    ) {
+        return true
+    }
+    return allowsDebugLocalHttp(fromUrl, debugBuild) && allowsDebugLocalHttp(toUrl, debugBuild)
+}
+
 /**
  * Debug builds only: plain HTTP to a loopback or private-network host (the local end-to-end stack
  * on the emulator's host at 10.0.2.2). Release builds ([debugBuild] false) never allow it, so their
@@ -558,25 +582,50 @@ class FirmwareClient(
                 return null
             }
 
-            val url = URL(downloadUrl)
-            if (!url.protocol.equals("https", ignoreCase = true) && !allowsDebugLocalHttp(downloadUrl)) {
-                Log.e(TAG, "Refusing non-HTTPS firmware URL")
+            var currentUrl = downloadUrl
+            if (!isAllowedFirmwareDownloadUrl(currentUrl)) {
+                Log.e(TAG, "Refusing unsafe or non-HTTPS firmware URL")
                 return null
             }
             Log.d(TAG, "Opening HTTPS connection to firmware storage...")
-            val conn = (url.openConnection() as? HttpURLConnection) ?: run {
-                Log.e(TAG, "Firmware URL is not an HTTP(S) URL")
-                return null
-            }
-            connection = conn
-            conn.requestMethod = "GET"
-            conn.connectTimeout = 30_000
-            conn.readTimeout = 300_000 // 5 min for large files
-            conn.instanceFollowRedirects = true
+            var redirects = 0
+            lateinit var conn: HttpURLConnection
+            var responseCode: Int
+            while (true) {
+                val parsedUrl = URL(currentUrl)
+                val nextConn = (parsedUrl.openConnection() as? HttpURLConnection) ?: run {
+                    Log.e(TAG, "Firmware URL is not an HTTP(S) URL")
+                    return null
+                }
+                connection = nextConn
+                nextConn.requestMethod = "GET"
+                nextConn.connectTimeout = 30_000
+                nextConn.readTimeout = 300_000 // 5 min for large files
+                nextConn.instanceFollowRedirects = false
 
-            Log.d(TAG, "Waiting for response...")
-            val responseCode = conn.responseCode
-            Log.d(TAG, "Response code: $responseCode")
+                Log.d(TAG, "Waiting for response...")
+                val code = nextConn.responseCode
+                Log.d(TAG, "Response code: $code")
+                if (code !in REDIRECT_STATUSES) {
+                    conn = nextConn
+                    responseCode = code
+                    break
+                }
+                val location = nextConn.getHeaderField("Location")
+                nextConn.disconnect()
+                connection = null
+                if (location.isNullOrBlank() || redirects >= MAX_FIRMWARE_REDIRECTS) {
+                    Log.e(TAG, "Refusing firmware download redirect (hops=$redirects)")
+                    return null
+                }
+                val resolvedNext = runCatching { URL(parsedUrl, location).toString() }.getOrNull()
+                if (!isAllowedFirmwareRedirect(currentUrl, resolvedNext)) {
+                    Log.e(TAG, "Refusing unsafe firmware redirect target")
+                    return null
+                }
+                currentUrl = resolvedNext!!
+                redirects++
+            }
 
             if (responseCode != HttpURLConnection.HTTP_OK) {
                 Log.e(TAG, "Firmware download failed: HTTP $responseCode")
@@ -584,8 +633,8 @@ class FirmwareClient(
                 Log.e(TAG, "Error body: ${errorBody.take(300)}")
                 return null
             }
-            if (!conn.url.protocol.equals("https", ignoreCase = true) && !allowsDebugLocalHttp(conn.url.toString())) {
-                Log.e(TAG, "Refusing firmware redirect to non-HTTPS URL")
+            if (!isAllowedFirmwareDownloadUrl(currentUrl)) {
+                Log.e(TAG, "Refusing firmware download from unsafe final URL")
                 return null
             }
 
@@ -773,5 +822,7 @@ class FirmwareClient(
     companion object {
         private const val TAG = "FirmwareClient"
         private const val MAX_SERVER_FIRMWARE_SIZE_BYTES = 50L * 1024L * 1024L
+        private const val MAX_FIRMWARE_REDIRECTS = 5
+        private val REDIRECT_STATUSES = setOf(301, 302, 303, 307, 308)
     }
 }
