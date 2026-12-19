@@ -132,7 +132,7 @@ actual class PlatformHttpClient actual constructor() {
     private fun readResponse(conn: HttpURLConnection): HttpResponse {
         val code = conn.responseCode
         val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-        val body = stream?.bufferedReader()?.use { it.readText() } ?: ""
+        val body = readCappedText(stream)
         return HttpResponse(
             statusCode = code,
             headers = conn.headerFields,
@@ -140,4 +140,20 @@ actual class PlatformHttpClient actual constructor() {
             bodyBytes = body.toByteArray(),
         )
     }
+}
+
+/** Reads at most [maxBytes] of text from [stream]; throws when the body exceeds the limit. */
+fun readCappedText(stream: java.io.InputStream?, maxBytes: Long = HttpResponseCap.MAX_BYTES): String {
+    if (stream == null) return ""
+    val out = java.io.ByteArrayOutputStream()
+    val buffer = ByteArray(8192)
+    var total = 0L
+    while (true) {
+        val read = stream.read(buffer)
+        if (read < 0) break
+        total += read
+        if (total > maxBytes) throw java.io.IOException("Response body exceeds $maxBytes bytes")
+        out.write(buffer, 0, read)
+    }
+    return out.toByteArray().decodeToString()
 }

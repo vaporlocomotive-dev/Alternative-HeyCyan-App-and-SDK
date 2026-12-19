@@ -76,6 +76,10 @@ internal object IosHttpTransport : HttpTransport {
                 val code = http?.statusCode?.toInt() ?: -1
                 if (code !in 200..299) DiagnosticEvents.warn(DiagnosticSubsystem.PRO, "HTTP $code", requestFields(request))
                 val bytes = data?.toKotlinBytes()
+                if (bytes != null && bytes.size > HttpResponseCap.MAX_BYTES) {
+                    cont.resumeWith(Result.failure(Exception("HTTP response exceeds $HttpResponseCap.MAX_BYTES bytes")))
+                    return@dataTaskWithRequest
+                }
                 cont.resumeWith(
                     Result.success(
                         HttpResponse(statusCode = code, headers = headersOf(http), body = bytes?.decodeToString().orEmpty(), bodyBytes = bytes),
@@ -97,6 +101,7 @@ internal object IosHttpTransport : HttpTransport {
         var streaming = false
         val pending = StringBuilder()
         val other = ArrayList<ByteArray>()
+        var otherBytes = 0L
         // Bytes of a line split across chunks (a UTF-8 character may be split too).
         var carry = ByteArray(0)
         try {
@@ -123,6 +128,8 @@ internal object IosHttpTransport : HttpTransport {
                         carry = if (start < bytes.size) bytes.copyOfRange(start, bytes.size) else ByteArray(0)
                     } else {
                         other += event.bytes
+                        otherBytes += event.bytes.size
+                        if (otherBytes > HttpResponseCap.MAX_BYTES) throw Exception("HTTP response exceeds $HttpResponseCap.MAX_BYTES bytes")
                     }
                     is StreamEvent.Done -> {
                         event.error?.let { error ->

@@ -184,7 +184,8 @@ class MiniappUiWebView(
 
     private fun servePackage(request: WebResourceRequest): WebResourceResponse {
         if (request.method != "GET" && request.method != "HEAD") return response(405, ByteArray(0))
-        val path = Uri.decode(request.url.encodedPath.orEmpty()).removePrefix("/").ifEmpty { app.manifest.uiEntry.orEmpty() }
+        val path = MiniappUiSecurityPolicy.decodeServedPath(request.url)?.removePrefix("/")
+            ?.ifEmpty { app.manifest.uiEntry.orEmpty() } ?: return response(404, ByteArray(0))
         val file = store.payloadFile(app, path) ?: return response(404, ByteArray(0))
         val mime = mimeType(path)
         val headers = MiniappUiSecurityPolicy.packageResponseHeaders()
@@ -247,6 +248,10 @@ internal object MiniappUiSecurityPolicy {
         "Referrer-Policy" to "no-referrer",
         "Content-Security-Policy" to CONTENT_SECURITY_POLICY,
     )
+
+    /** Decodes the served path, or null when the page smuggles a malformed escape (a 404 beats a crash). */
+    fun decodeServedPath(url: Uri): String? =
+        runCatching { Uri.decode(url.encodedPath.orEmpty()) }.getOrNull()
 
     fun isAllowedExternalSubresource(uri: Uri?): Boolean {
         val raw = uri?.toString() ?: return false

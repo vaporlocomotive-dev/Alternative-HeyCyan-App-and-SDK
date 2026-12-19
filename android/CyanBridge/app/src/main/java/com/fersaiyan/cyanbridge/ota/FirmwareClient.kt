@@ -5,6 +5,7 @@ import android.net.Uri
 import android.util.Log
 import com.fersaiyan.cyanbridge.agent.ProSubscriptionServerPrefs
 import com.fersaiyan.cyanbridge.shared.glasses.OtaFirmwareSource
+import com.fersaiyan.cyanbridge.shared.platform.readCappedText
 import com.fersaiyan.cyanbridge.shared.prefs.AppPrefs
 import com.fersaiyan.cyanbridge.shared.prefs.get
 import org.json.JSONObject
@@ -629,7 +630,7 @@ class FirmwareClient(
 
             if (responseCode != HttpURLConnection.HTTP_OK) {
                 Log.e(TAG, "Firmware download failed: HTTP $responseCode")
-                val errorBody = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: "(no body)"
+                val errorBody = conn.errorStream.let(::readCappedText).ifEmpty { "(no body)" }.take(300)
                 Log.e(TAG, "Error body: ${errorBody.take(300)}")
                 return null
             }
@@ -787,7 +788,7 @@ class FirmwareClient(
 
             val statusCode = conn.responseCode
             val stream = if (statusCode in 200..299) conn.inputStream else conn.errorStream
-            HttpResponse(statusCode, stream?.bufferedReader()?.use { it.readText() } ?: "")
+            HttpResponse(statusCode, readCappedText(stream))
         } finally {
             conn.disconnect()
         }
@@ -810,7 +811,7 @@ class FirmwareClient(
             Log.d(TAG, "HTTP response: $statusCode")
 
             val stream = if (statusCode in 200..299) conn.inputStream else conn.errorStream
-            val body = stream?.bufferedReader()?.use { it.readText() } ?: ""
+            val body = readCappedText(stream)
             Log.d(TAG, "Response body length: ${body.length} bytes")
 
             HttpResponse(statusCode, body)

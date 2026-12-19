@@ -207,7 +207,7 @@ internal class CyanBridgeLineClient(private val context: Context) {
                 conn.instanceFollowRedirects = false
                 val status = conn.responseCode
                 val stream = if (status in 200..299) conn.inputStream else conn.errorStream
-                val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                val body = com.fersaiyan.cyanbridge.shared.platform.readCappedText(stream)
                 parseCyanBridgeLineResponse(status, body, installed, requireDownloadUrl = download)
                     .also { Log.i(TAG, "lookup hw=${installed.hardwareVersion} fw=${installed.firmwareVersion}: ${it.summary()}") }
             } finally {

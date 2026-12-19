@@ -412,6 +412,8 @@ internal object MiniappHttpSecurityPolicy {
         if (isDisallowedHost(host)) {
             throw MiniappException("Blocked local/private network host")
         }
+        // shortcut: the resolved addresses are checked here only; a DNS-rebinding server could flip to a
+        // private IP between this check and connect (upgrade: pin the verified address for the connect).
         val resolved = runCatching { InetAddress.getAllByName(host) }.getOrElse {
             throw MiniappException("Unable to resolve host")
         }
