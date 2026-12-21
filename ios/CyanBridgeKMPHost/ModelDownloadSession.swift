@@ -110,6 +110,7 @@ final class ModelDownloadSession: NSObject, ModelDownloadBridge, URLSessionDownl
     private var userCancelled: Set<String> = []
     private var fromResumeData: Set<String> = []
     private var saved: Set<String> = []
+    private var refused: Set<String> = []
     private var lastProgress: [String: (received: Int64, expected: Int64)] = [:]
     private var lastProgressSent: [String: TimeInterval] = [:]
 
@@ -142,6 +143,7 @@ final class ModelDownloadSession: NSObject, ModelDownloadBridge, URLSessionDownl
             authorizations[modelId] = authorization
             userCancelled.remove(modelId)
             saved.remove(modelId)
+            refused.remove(modelId)
             lastProgress[modelId] = nil
             lastProgressSent[modelId] = nil
             if resumeData != nil { fromResumeData.insert(modelId) } else { fromResumeData.remove(modelId) }
@@ -217,6 +219,36 @@ final class ModelDownloadSession: NSObject, ModelDownloadBridge, URLSessionDownl
         }
     }
 
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        let fromUrl = response.url?.absoluteString
+        let toUrl = request.url?.absoluteString
+        guard UrlSecurityPolicy.shared.isSafeRedirectTarget(fromUrl: fromUrl, toUrl: toUrl, allowCrossOriginHttps: true) else {
+            if let modelId = task.taskDescription {
+                locked { _ = refused.insert(modelId) }
+                downloadLog("refused redirect to non-public or non-HTTPS URL for \(modelId)")
+            }
+            completionHandler(nil)
+            return
+        }
+        if UrlSecurityPolicy.shared.isSameOrigin(fromUrl: fromUrl, toUrl: toUrl) {
+            completionHandler(request)
+            return
+        }
+        var sanitized = request
+        if let headers = request.allHTTPHeaderFields {
+            for key in headers.keys where UrlSecurityPolicy.shared.isSensitiveHeaderName(name: key) {
+                sanitized.setValue(nil, forHTTPHeaderField: key)
+            }
+        }
+        completionHandler(sanitized)
+    }
+
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         guard let modelId = downloadTask.taskDescription, let record = locked({ records[modelId] }) else { return }
         let httpResponse = downloadTask.response as? HTTPURLResponse
@@ -225,6 +257,7 @@ final class ModelDownloadSession: NSObject, ModelDownloadBridge, URLSessionDownl
         guard let finalUrl = httpResponse?.url?.absoluteString,
               UrlSecurityPolicy.shared.isPublicHttpsUrl(rawUrl: finalUrl)
         else {
+            locked { _ = refused.insert(modelId) }
             downloadLog("refused non-public or non-HTTPS final response for \(modelId)")
             return
         }
@@ -281,7 +314,10 @@ final class ModelDownloadSession: NSObject, ModelDownloadBridge, URLSessionDownl
             }
             downloadLog("\(modelId) ended: \(error.localizedDescription) (\(error.domain) \(error.code))")
         }
-        let wasSaved = locked { saved.contains(modelId) }
+        let (wasSaved, wasRefused) = locked { (saved.contains(modelId), refused.contains(modelId)) }
+        if wasRefused && message.isEmpty {
+            message = "Refused unsafe redirect or non-HTTPS response"
+        }
         if error == nil && wasSaved { deleteResumeData(modelId: modelId) }
         finish(modelId: modelId, outcome: Outcome(status: status, error: message, saved: wasSaved, interrupted: interrupted))
     }
@@ -340,6 +376,7 @@ final class ModelDownloadSession: NSObject, ModelDownloadBridge, URLSessionDownl
             userCancelled.remove(modelId)
             fromResumeData.remove(modelId)
             saved.remove(modelId)
+            refused.remove(modelId)
             lastProgress[modelId] = nil
             lastProgressSent[modelId] = nil
             if listener == nil { outcomes[modelId] = outcome }
@@ -402,8 +439,10 @@ final class ModelDownloadSession: NSObject, ModelDownloadBridge, URLSessionDownl
     }
 
     private static func isInsideHomeDirectory(_ path: String) -> Bool {
-        let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).standardizedFileURL.path
-        let target = URL(fileURLWithPath: path).standardizedFileURL.path
+        let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+            .standardizedFileURL.resolvingSymlinksInPath().path
+        let target = URL(fileURLWithPath: path)
+            .standardizedFileURL.resolvingSymlinksInPath().path
         return target.hasPrefix(home + "/")
     }
 

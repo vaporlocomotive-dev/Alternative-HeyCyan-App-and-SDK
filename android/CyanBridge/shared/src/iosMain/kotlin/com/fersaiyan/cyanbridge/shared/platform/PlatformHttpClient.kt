@@ -20,6 +20,7 @@ import platform.Foundation.NSURLSessionConfiguration
 import platform.Foundation.NSURLSessionTask
 import platform.Foundation.NSURLSessionTaskDelegateProtocol
 import platform.Foundation.NSUTF8StringEncoding
+import platform.Foundation.NSUUID
 import platform.Foundation.HTTPBody
 import platform.Foundation.HTTPMethod
 import platform.Foundation.allHTTPHeaderFields
@@ -57,7 +58,7 @@ actual class PlatformHttpClient actual constructor() {
         files: Map<String, ByteArray>,
         headers: Map<String, String>,
     ): HttpResponse {
-        val boundary = "----CyanBridgeBoundary${platform.Foundation.NSDate().timeIntervalSinceReferenceDate.toLong()}"
+        val boundary = "----CyanBridgeBoundary${NSUUID().UUIDString.replace("-", "")}"
         val request = NSMutableURLRequest(NSURL(string = url))
         request.HTTPMethod = "POST"
         request.setValue("multipart/form-data; boundary=$boundary", forHTTPHeaderField = "Content-Type")
@@ -69,13 +70,15 @@ actual class PlatformHttpClient actual constructor() {
         }
 
         parts.forEach { (name, value) ->
+            val safeName = sanitizeMultipartName(name)
             appendText("--$boundary\r\n")
-            appendText("Content-Disposition: form-data; name=\"$name\"\r\n\r\n")
+            appendText("Content-Disposition: form-data; name=\"$safeName\"\r\n\r\n")
             appendText("$value\r\n")
         }
         files.forEach { (name, data) ->
+            val safeName = sanitizeMultipartName(name)
             appendText("--$boundary\r\n")
-            appendText("Content-Disposition: form-data; name=\"$name\"; filename=\"$name\"\r\n")
+            appendText("Content-Disposition: form-data; name=\"$safeName\"; filename=\"$safeName\"\r\n")
             appendText("Content-Type: application/octet-stream\r\n\r\n")
             chunks += data.copyOf()
             appendText("\r\n")
@@ -153,17 +156,19 @@ actual class PlatformHttpClient actual constructor() {
             val statusCode = httpResponse?.statusCode?.toInt() ?: -1
             val headerMap = httpResponse?.allHeaderFields?.mapKeys { it.key.toString() }
                 ?.mapValues { listOf(it.value.toString()) } ?: emptyMap()
-            val body = data?.let { nsData ->
-                val bytes = nsData.toByteArray()
-                bytes?.decodeToString() ?: ""
-            } ?: ""
+            if (data != null && !isWithinResponseCap(data.length)) {
+                cont.resumeWith(Result.failure(Exception(responseCapErrorMessage())))
+                return@dataTaskWithRequest
+            }
+            val bodyBytes = data?.toByteArray()
+            val body = bodyBytes?.decodeToString().orEmpty()
 
             cont.resumeWith(Result.success(
                 HttpResponse(
                     statusCode = statusCode,
                     headers = headerMap,
                     body = body,
-                    bodyBytes = data?.toByteArray(),
+                    bodyBytes = bodyBytes,
                 )
             ))
         }
@@ -257,3 +262,6 @@ private fun NSData.toByteArray(): ByteArray? {
     val ptr = this.bytes ?: return null
     return ptr.readBytes(length.toInt())
 }
+
+internal fun sanitizeMultipartName(name: String): String =
+    name.replace(Regex("[\\r\\n\"]"), "_")

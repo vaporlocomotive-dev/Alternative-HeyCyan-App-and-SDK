@@ -11,6 +11,7 @@ import platform.Foundation.allHTTPHeaderFields
 import platform.Foundation.setValue
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -117,5 +118,28 @@ class IosSecurityHardeningTest {
     fun emptyNsDataConvertsSafelyToEmptyByteArray() {
         val empty = NSData()
         assertTrue(empty.toKotlinBytes().isEmpty())
+    }
+
+    @Test
+    fun responseCapChecksUnsignedLengthBeforeConversionAndFormatsNumericLimit() {
+        val limit = HttpResponseCap.MAX_BYTES
+        assertTrue(isWithinResponseCap(0uL))
+        assertTrue(isWithinResponseCap(limit.toULong()))
+        assertFalse(isWithinResponseCap((limit + 1L).toULong()))
+        assertFalse(isWithinResponseCap(Int.MAX_VALUE.toULong() + 1uL))
+
+        assertTrue(isWithinResponseByteCount(0L, limit))
+        assertFalse(isWithinResponseByteCount(limit, 1L))
+        assertFalse(isWithinResponseByteCount(limit - 4L, 5L))
+        assertFalse(isWithinResponseByteCount(-1L, 1L))
+        assertFalse(isWithinResponseByteCount(1L, -1L))
+
+        assertEquals("HTTP response exceeds $limit bytes", responseCapErrorMessage())
+    }
+
+    @Test
+    fun sanitizeMultipartNameStripsQuotesAndCrlf() {
+        assertEquals("file_name__x", sanitizeMultipartName("file\rname\n\"x"))
+        assertEquals("photo_1", sanitizeMultipartName("photo_1"))
     }
 }

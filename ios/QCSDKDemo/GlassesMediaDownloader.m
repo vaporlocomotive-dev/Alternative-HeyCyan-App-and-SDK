@@ -109,7 +109,7 @@ typedef NS_ENUM(NSInteger, GlassesMediaDownloaderErrorCode) {
 
     // Check if the device can provide its WiFi IP - this indicates hotspot is ready
     [QCSDKCmdCreator getDeviceWifiIPSuccess:^(NSString * _Nullable ipAddress) {
-        if (ipAddress.length > 0) {
+        if (ipAddress.length > 0 && [self isPrivateIPv4Address:ipAddress]) {
             NSLog(@"🎉 SUCCESS: Glasses hotspot is ready! Device IP: %@", ipAddress);
             [self updateStatus:[NSString stringWithFormat:@"Glasses hotspot ready at %@", ipAddress] preview:nil];
 
@@ -117,7 +117,7 @@ typedef NS_ENUM(NSInteger, GlassesMediaDownloaderErrorCode) {
             self.deviceIP = ipAddress;
             [self triggerIOSNativeWiFiJoin];
         } else {
-            NSLog(@"⏳ Glasses hotspot not ready yet, retrying...");
+            NSLog(@"⏳ Glasses hotspot not ready yet or non-private IP ignored, retrying...");
             [self retryHotspotReadinessCheck:retry maxRetries:maxRetries];
         }
     } failed:^{
@@ -441,7 +441,7 @@ typedef NS_ENUM(NSInteger, GlassesMediaDownloaderErrorCode) {
     NSLog(@"🔥 Getting device IP with timeout %.1f, attempt %ld", timeout, (long)attempt);
 
     [QCSDKCmdCreator getDeviceWifiIPSuccess:^(NSString * _Nullable ipAddress) {
-        if (ipAddress.length > 0) {
+        if (ipAddress.length > 0 && [self isPrivateIPv4Address:ipAddress]) {
             NSLog(@"🔥 Got device IP: %@", ipAddress);
             [self updateStatus:[NSString stringWithFormat:@"Found device! Testing connection to %@", ipAddress] preview:nil];
             [self testConnectionToIPWithTimeout:ipAddress timeout:timeout];
@@ -579,7 +579,7 @@ typedef NS_ENUM(NSInteger, GlassesMediaDownloaderErrorCode) {
     [self updateStatus:@"Final connection test..." preview:nil];
 
     [QCSDKCmdCreator getDeviceWifiIPSuccess:^(NSString * _Nullable ipAddress) {
-        if (ipAddress.length > 0) {
+        if (ipAddress.length > 0 && [self isPrivateIPv4Address:ipAddress]) {
             [self testConnectionToIP:ipAddress];
         } else {
             [self showManualConnectionInstructions];
@@ -606,7 +606,7 @@ typedef NS_ENUM(NSInteger, GlassesMediaDownloaderErrorCode) {
 
     // First check if we can get device IP through QCSDK
     [QCSDKCmdCreator getDeviceWifiIPSuccess:^(NSString * _Nullable ipAddress) {
-        if (ipAddress.length > 0) {
+        if (ipAddress.length > 0 && [self isPrivateIPv4Address:ipAddress]) {
             NSLog(@"🔥 Got device IP after manual prompt: %@", ipAddress);
             [self updateStatus:[NSString stringWithFormat:@"Found device at %@", ipAddress] preview:nil];
             [self testConnectionToIP:ipAddress];
@@ -731,8 +731,8 @@ typedef NS_ENUM(NSInteger, GlassesMediaDownloaderErrorCode) {
         __strong typeof(weakSelf) strongSelf = weakSelf;
         if (!strongSelf) { return; }
         NSLog(@"🔥 Got IP address: %@", ipAddress ?: @"nil");
-        if (ipAddress.length == 0) {
-            NSLog(@"🔥 IP address is empty, testing connection manually");
+        if (ipAddress.length == 0 || ![strongSelf isPrivateIPv4Address:ipAddress]) {
+            NSLog(@"🔥 IP address is empty or non-private, testing connection manually");
             [strongSelf testConnectionWithCommonIPs];
             return;
         }
@@ -1192,7 +1192,7 @@ typedef NS_ENUM(NSInteger, GlassesMediaDownloaderErrorCode) {
 - (void)testConnectionWithQCSDKAndCommonIPs {
     // First try the QCSDK IP retrieval
     [QCSDKCmdCreator getDeviceWifiIPSuccess:^(NSString * _Nullable ipAddress) {
-        if (ipAddress.length > 0) {
+        if (ipAddress.length > 0 && [self isPrivateIPv4Address:ipAddress]) {
             NSLog(@"🔥 Got device IP: %@", ipAddress);
             [self testConnectionToIP:ipAddress];
         } else {
