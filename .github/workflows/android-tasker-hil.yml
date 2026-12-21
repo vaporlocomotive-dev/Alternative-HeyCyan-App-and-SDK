@@ -35,7 +35,7 @@ concurrency:
 jobs:
   tasker-hil:
     name: Emulator smoke + Tasker HIL
-    if: github.repository == 'FerSaiyan/Alternative-HeyCyan-App-and-SDK'
+    if: github.repository == 'vaporlocomotive-dev/Alternative-HeyCyan-App-and-SDK'
     runs-on: [self-hosted, linux, x64, homelab]
     timeout-minutes: 120
     env:

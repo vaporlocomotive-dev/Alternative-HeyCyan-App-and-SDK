@@ -22,7 +22,7 @@ concurrency:
 jobs:
   android:
     name: Android build, unit, and emulator tests
-    if: github.repository == 'FerSaiyan/Alternative-HeyCyan-App-and-SDK'
+    if: github.repository == 'vaporlocomotive-dev/Alternative-HeyCyan-App-and-SDK'
     runs-on: [self-hosted, linux, x64, homelab]
     timeout-minutes: 90
     env:
