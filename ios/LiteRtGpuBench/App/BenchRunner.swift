@@ -615,7 +615,7 @@ final class BenchRunner {
       "cpu_count": info.activeProcessorCount,
       "low_power": info.isLowPowerModeEnabled,
       "thermal": info.thermalState.rawValue,
-      "litert_swift": "2.4.0",
+      "litert_swift": "2.5.0",
       "metal_framework_dir": opt(Self.metalFrameworkDir()),
       "bench_dir": benchDir.path,
     ]

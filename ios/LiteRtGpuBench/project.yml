@@ -13,7 +13,7 @@ options:
 packages:
   LiteRT:
     url: https://github.com/google-ai-edge/LiteRT-Swift
-    exactVersion: 2.4.0
+    exactVersion: 2.5.0
 settings:
   base:
     CODE_SIGN_STYLE: Automatic
