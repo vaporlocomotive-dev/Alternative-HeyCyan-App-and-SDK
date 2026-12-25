@@ -268,6 +268,7 @@ internal class AndroidOralLesionPlatform(context: Context) : OralLesionPlatform 
             } ?: return@launch
             val uri = FileProvider.getUriForFile(appContext, "${appContext.packageName}.fileprovider", zip)
             val send = Intent(Intent.ACTION_SEND).setType("application/zip").putExtra(Intent.EXTRA_STREAM, uri)
+                .apply { clipData = android.content.ClipData.newRawUri("Oral Lesion Bench", uri) }
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             val chooser = Intent.createChooser(send, "Oral Lesion Bench").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             (screen?.activity ?: appContext).startActivity(chooser)
@@ -275,6 +276,10 @@ internal class AndroidOralLesionPlatform(context: Context) : OralLesionPlatform 
     }
 
     override fun openUrl(url: String) {
+        if (!com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isHttpOrHttpsUrl(url)) {
+            Toast.makeText(appContext, "Blocked unsupported URL", Toast.LENGTH_SHORT).show()
+            return
+        }
         runCatching {
             appContext.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }.onFailure { Toast.makeText(appContext, url, Toast.LENGTH_LONG).show() }

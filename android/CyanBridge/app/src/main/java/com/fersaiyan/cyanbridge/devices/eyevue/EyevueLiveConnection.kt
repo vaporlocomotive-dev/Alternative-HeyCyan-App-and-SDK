@@ -37,7 +37,10 @@ internal class EyevueGlassesLiveConnection(context: Context, private val manager
             onStatus("Starting stream", "Requesting Eyevue HTTP live endpoint")
             withContext(Dispatchers.IO) {
                 val client = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS)
-                    .readTimeout(10, TimeUnit.SECONDS).build()
+                    .readTimeout(10, TimeUnit.SECONDS)
+                    .followRedirects(false)
+                    .followSslRedirects(false)
+                    .build()
                 var failure: IOException? = null
                 for (attempt in 0 until 5) {
                     try {

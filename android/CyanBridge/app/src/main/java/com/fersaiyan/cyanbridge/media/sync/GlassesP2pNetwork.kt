@@ -19,6 +19,7 @@ import java.net.URL
 
 /** Adaptive's media.config read: past the glasses' 5 s media-index wait, so a closed/500 answer is seen as such. */
 private const val MEDIA_CONFIG_READ_TIMEOUT_MS = 6_000
+private const val MAX_MEDIA_CONFIG_BYTES = 4 * 1024 * 1024
 
 /**
  * Media-sync HTTP over the glasses link: the official (system-routed), custom (P2P network,
@@ -89,7 +90,19 @@ internal class GlassesP2pNetwork(
                                     failureDetail = "HTTP $status without a body",
                                 )
                             val expected = body.contentLength()
-                            val bytes = body.bytes()
+                            if (expected > MAX_MEDIA_CONFIG_BYTES) {
+                                return@use AdaptiveMediaConfigFetch(
+                                    serverReached = true,
+                                    statusCode = status,
+                                    failureDetail = "media.config exceeded size limit ($expected bytes)",
+                                )
+                            }
+                            val bytes = readBoundedBytes(body.byteStream(), MAX_MEDIA_CONFIG_BYTES)
+                                ?: return@use AdaptiveMediaConfigFetch(
+                                    serverReached = true,
+                                    statusCode = status,
+                                    failureDetail = "media.config exceeded size limit",
+                                )
                             if (expected >= 0L && bytes.size.toLong() != expected) {
                                 AdaptiveMediaConfigFetch(
                                     serverReached = true,
@@ -133,7 +146,7 @@ internal class GlassesP2pNetwork(
             connection.requestMethod = "GET"
             connection.connectTimeout = 3_000
             connection.readTimeout = MEDIA_CONFIG_READ_TIMEOUT_MS
-            connection.instanceFollowRedirects = true
+            connection.instanceFollowRedirects = false
             connection.setRequestProperty("Connection", "close")
             val status = connection.responseCode
             adaptiveSyncSession()?.mark(
@@ -148,7 +161,19 @@ internal class GlassesP2pNetwork(
                 )
             } else {
                 val expected = connection.contentLengthLong
-                val bytes = connection.inputStream.use(InputStream::readBytes)
+                if (expected > MAX_MEDIA_CONFIG_BYTES) {
+                    return AdaptiveMediaConfigFetch(
+                        serverReached = true,
+                        statusCode = status,
+                        failureDetail = "media.config exceeded size limit ($expected bytes)",
+                    )
+                }
+                val bytes = readBoundedBytes(connection.inputStream, MAX_MEDIA_CONFIG_BYTES)
+                    ?: return AdaptiveMediaConfigFetch(
+                        serverReached = true,
+                        statusCode = status,
+                        failureDetail = "media.config exceeded size limit",
+                    )
                 if (expected >= 0L && bytes.size.toLong() != expected) {
                     AdaptiveMediaConfigFetch(
                         serverReached = true,
@@ -174,13 +199,13 @@ internal class GlassesP2pNetwork(
         if (network != null) {
             try {
                 val conn = network.openConnection(url) as HttpURLConnection
-                conn.instanceFollowRedirects = true
+                conn.instanceFollowRedirects = false
                 return conn
             } catch (_: Exception) {}
         }
         return try {
             val conn = url.openConnection() as HttpURLConnection
-            conn.instanceFollowRedirects = true
+            conn.instanceFollowRedirects = false
             conn
         } catch (_: Exception) { null }
     }
@@ -188,7 +213,7 @@ internal class GlassesP2pNetwork(
     private fun openPlainHttpConnection(url: URL): HttpURLConnection? {
         return try {
             val conn = url.openConnection() as HttpURLConnection
-            conn.instanceFollowRedirects = true
+            conn.instanceFollowRedirects = false
             conn
         } catch (_: Exception) { null }
     }
@@ -416,7 +441,7 @@ internal class GlassesP2pNetwork(
             connection.requestMethod = "GET"
             connection.connectTimeout = connectTimeoutMs
             connection.readTimeout = readTimeoutMs
-            connection.instanceFollowRedirects = true
+            connection.instanceFollowRedirects = false
             connection.setRequestProperty("Connection", "close")
             if (rangeStart > 0L) connection.setRequestProperty("Range", "bytes=$rangeStart-")
             val status = connection.responseCode
@@ -487,6 +512,20 @@ internal class GlassesP2pNetwork(
     fun isVpnActive(): Boolean = routes.isVpnActive()
 
     fun vpnState(): com.fersaiyan.cyanbridge.shared.glasses.SyncVpnState = routes.vpnState()
+
+    private fun readBoundedBytes(input: InputStream, maxBytes: Int): ByteArray? {
+        val out = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(16 * 1024)
+        input.use { stream ->
+            while (true) {
+                val read = stream.read(buffer)
+                if (read <= 0) break
+                if (out.size() + read > maxBytes) return null
+                out.write(buffer, 0, read)
+            }
+        }
+        return out.toByteArray()
+    }
 }
 
 /** One HTTP response chunk for a (possibly ranged) Custom/Adaptive-flow download. */

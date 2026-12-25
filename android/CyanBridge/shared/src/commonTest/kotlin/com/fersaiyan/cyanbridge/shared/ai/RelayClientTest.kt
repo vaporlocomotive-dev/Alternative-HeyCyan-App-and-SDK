@@ -366,4 +366,22 @@ class RelayClientTest {
         assertEquals(parakeet, result.model)
         assertEquals(listOf(RelayTranscript.Word(0.4, "Olá")), result.words)
     }
+
+    @Test
+    fun refusesSendingAuthHeadersOverPublicCleartextHttp() = runTest {
+        val transport = FakeTransport { ok("""{"reply":"ok"}""") }
+        val insecureSettings = RelaySettingsSnapshot(
+            baseUrl = "http://public.evil.example/",
+            headers = mapOf(
+                "Accept-Language" to "en",
+                "Authorization" to "Bearer secret-relay-token",
+                "X-Relay-Ticket" to "secret-ticket",
+            ),
+        )
+        RelayClient(insecureSettings, transport, sleep = {}).chat("c1", "Hi", listOf(mapOf("role" to "user", "content" to "Hi")))
+        val sentHeaders = transport.requests.single().headers
+        assertEquals("en", sentHeaders["Accept-Language"])
+        assertTrue("Authorization" !in sentHeaders, "Bearer token must never be sent over public cleartext HTTP")
+        assertTrue("X-Relay-Ticket" !in sentHeaders, "Relay ticket must never be sent over public cleartext HTTP")
+    }
 }

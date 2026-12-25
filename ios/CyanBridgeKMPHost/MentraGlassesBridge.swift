@@ -237,6 +237,8 @@ private final class LoopbackPhotoReceiver {
     private let listener: NWListener
     private let queue = DispatchQueue(label: "cyanbridge.mentra.photo")
     private var buffer = Data()
+    private var activeConnection: NWConnection?
+    private var listeningPort: UInt16 = 0
     private var continuation: CheckedContinuation<Data, Error>?
     private var result: Result<Data, Error>?
 
@@ -257,7 +259,9 @@ private final class LoopbackPhotoReceiver {
                 switch state {
                 case .ready:
                     resumed = true
-                    ready.resume(returning: self?.listener.port?.rawValue ?? 0)
+                    let port = self?.listener.port?.rawValue ?? 0
+                    self?.listeningPort = port
+                    ready.resume(returning: port)
                 case let .failed(error):
                     resumed = true
                     ready.resume(throwing: error)
@@ -303,6 +307,11 @@ private final class LoopbackPhotoReceiver {
     }
 
     private func accept(_ connection: NWConnection) {
+        if activeConnection != nil || result != nil {
+            connection.cancel()
+            return
+        }
+        activeConnection = connection
         connection.start(queue: queue)
         receive(on: connection)
     }
@@ -332,8 +341,20 @@ private final class LoopbackPhotoReceiver {
             return .failure(MentraBridgeError("Unexpected photo upload request"))
         }
         func header(_ name: String) -> String? {
-            lines.first { $0.lowercased().hasPrefix(name + ":") }
+            lines.dropFirst().first { $0.lowercased().hasPrefix(name + ":") }
                 .map { String($0.dropFirst(name.count + 1)).trimmingCharacters(in: .whitespaces) }
+        }
+        // Reject cross-origin browser requests and DNS-rebound Host headers.
+        if header("origin") != nil || lines.dropFirst().contains(where: { $0.lowercased().hasPrefix("sec-fetch-") }) {
+            return .failure(MentraBridgeError("Forbidden photo upload origin"))
+        }
+        if let host = header("host")?.lowercased() {
+            let expectedPorts = listeningPort > 0
+                ? ["127.0.0.1:\(listeningPort)", "localhost:\(listeningPort)", "127.0.0.1", "localhost"]
+                : ["127.0.0.1", "localhost"]
+            guard expectedPorts.contains(host) else {
+                return .failure(MentraBridgeError("Forbidden photo upload host"))
+            }
         }
         guard let length = header("content-length").flatMap(Int.init), length > 0, length <= Self.maxUploadBytes,
               let contentType = header("content-type"), contentType.lowercased().hasPrefix("multipart/form-data"),

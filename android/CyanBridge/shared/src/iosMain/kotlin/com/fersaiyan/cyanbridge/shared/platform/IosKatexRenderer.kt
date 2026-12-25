@@ -132,6 +132,7 @@ object IosKatexRenderer : ChatMathRenderer {
         val css = color.toCss()
         val backgroundCss = if (background == Color.Unspecified) "transparent" else background.toCss()
         return """<!doctype html><html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <link rel="stylesheet" href="katex.min.css"><script src="katex.min.js"></script>
 <style>html,body{margin:0;padding:0;background:$backgroundCss;color:$css;font:16px/1.45 -apple-system,sans-serif;-webkit-text-size-adjust:none}

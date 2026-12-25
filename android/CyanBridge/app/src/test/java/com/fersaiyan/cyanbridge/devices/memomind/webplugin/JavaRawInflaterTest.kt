@@ -53,5 +53,8 @@ class JavaRawInflaterTest {
 
         assertEquals(bomb.size, JavaRawInflater.inflate(compressed, bomb.size).size)
         assertThrows(MmpkgException::class.java) { JavaRawInflater.inflate(compressed, 1024) }
+        assertThrows(MmpkgException::class.java) { JavaRawInflater.inflate(compressed, -1) }
+        assertThrows(MmpkgException::class.java) { JavaRawInflater.inflate(compressed, JavaRawInflater.MAX_INFLATE_BYTES + 1) }
+        assertThrows(MmpkgException::class.java) { JavaRawInflater.inflate(compressed, Int.MAX_VALUE) }
     }
 }

@@ -246,6 +246,7 @@ final class QCSDKGlassesBridge: NSObject, VendorGlassesBridge, QCSDKManagerDeleg
               let characteristic = peripheral.services?.first(where: { $0.uuid == service })?
                   .characteristics?.first(where: { $0.uuid == write })
         else { return false }
+        guard payload.count <= Int(UInt16.max) else { return false }
         var packet = Data([0xBC, command])
         packet.append(Self.littleEndian(UInt16(payload.count)))
         packet.append(Self.littleEndian(Self.crc16Modbus(payload)))
@@ -469,6 +470,10 @@ struct SerialFrameReassembler {
             pending = Data()
         }
         if !pending.isEmpty {
+            guard pending.count + value.count <= Self.maxFrame * 2 else {
+                pending = Data()
+                return drop(value, "exceeding reassembly cap")
+            }
             pending.append(value)
             guard pending.count >= expected else { return [] }
             let frame = Data(pending.prefix(expected))
@@ -476,12 +481,13 @@ struct SerialFrameReassembler {
             pending = Data()
             return [frame] + (rest.isEmpty ? [] : accept(rest, now: now))
         }
+        guard value.count <= Self.maxFrame * 2 else { return drop(value, "exceeding single-notify cap") }
         guard let first = value.first, first == 0xBC else { return [value] }
         guard value.count >= 6 else { return drop(value, "shorter than a header") }
         let start = value.startIndex
         let total = 6 + (Int(value[start + 2]) | (Int(value[start + 3]) << 8))
-        if value.count >= total { return [value] }
         guard total <= Self.maxFrame else { return drop(value, "announcing \(total) bytes") }
+        if value.count >= total { return [value] }
         pending = value
         expected = total
         startedAt = now
@@ -625,6 +631,9 @@ final class GlassesVoiceStream {
 
 /// Decodes single Opus packets (20 ms, mono) to 16 kHz PCM16 with AudioToolbox's Opus decoder.
 final class OpusPacketDecoder {
+    private static let maxPacketBytes = 4_096
+    private static let outputFrameCapacity: AVAudioFrameCount = 1_920
+
     private let converter: AVAudioConverter
     private let inputFormat: AVAudioFormat
     private let outputFormat: AVAudioFormat
@@ -644,6 +653,7 @@ final class OpusPacketDecoder {
     }
 
     func decode(_ packet: Data) -> Data? {
+        guard !packet.isEmpty, packet.count <= Self.maxPacketBytes else { return nil }
         let compressed = AVAudioCompressedBuffer(format: inputFormat, packetCapacity: 1, maximumPacketSize: packet.count)
         packet.withUnsafeBytes { raw in
             if let base = raw.baseAddress { compressed.data.copyMemory(from: base, byteCount: packet.count) }
@@ -653,7 +663,7 @@ final class OpusPacketDecoder {
         compressed.packetDescriptions?.pointee = AudioStreamPacketDescription(
             mStartOffset: 0, mVariableFramesInPacket: 0, mDataByteSize: UInt32(packet.count)
         )
-        guard let output = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: 1_920) else { return nil }
+        guard let output = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: Self.outputFrameCapacity) else { return nil }
         var supplied = false
         var error: NSError?
         let status = converter.convert(to: output, error: &error) { _, inputStatus in
@@ -665,7 +675,10 @@ final class OpusPacketDecoder {
             inputStatus.pointee = .haveData
             return compressed
         }
-        guard status != .error, error == nil, output.frameLength > 0, let channel = output.int16ChannelData else { return nil }
+        guard status != .error, error == nil,
+              output.frameLength > 0, output.frameLength <= output.frameCapacity,
+              let channel = output.int16ChannelData
+        else { return nil }
         return Data(bytes: channel[0], count: Int(output.frameLength) * 2)
     }
 }

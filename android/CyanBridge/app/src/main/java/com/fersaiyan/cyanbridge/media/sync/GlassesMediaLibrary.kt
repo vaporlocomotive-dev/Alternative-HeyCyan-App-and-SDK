@@ -159,13 +159,20 @@ internal class GlassesMediaLibrary(private val context: Context) {
 
             var bytes = 0L
             try {
+                if (contentLength > MAX_IMAGE_BYTES) {
+                    resolver.delete(uri, null, null)
+                    return GallerySaveResult(false, uri.toString(), 0)
+                }
                 resolver.openOutputStream(uri, "w")?.use { out ->
                     val buffer = ByteArray(8 * 1024)
                     while (true) {
                         val read = input.read(buffer)
                         if (read <= 0) break
-                        out.write(buffer, 0, read)
                         bytes += read
+                        if (bytes > MAX_IMAGE_BYTES) {
+                            throw java.io.IOException("JPEG exceeds maximum size ($MAX_IMAGE_BYTES bytes)")
+                        }
+                        out.write(buffer, 0, read)
                     }
                     out.flush()
                 } ?: run {
@@ -235,13 +242,20 @@ internal class GlassesMediaLibrary(private val context: Context) {
 
             var bytes = 0L
             try {
+                if (contentLength > MAX_VIDEO_BYTES) {
+                    resolver.delete(uri, null, null)
+                    return GallerySaveResult(false, uri.toString(), 0)
+                }
                 resolver.openOutputStream(uri, "w")?.use { out ->
                     val buffer = ByteArray(128 * 1024)
                     while (true) {
                         val read = input.read(buffer)
                         if (read <= 0) break
-                        out.write(buffer, 0, read)
                         bytes += read
+                        if (bytes > MAX_VIDEO_BYTES) {
+                            throw java.io.IOException("MP4 exceeds maximum size ($MAX_VIDEO_BYTES bytes)")
+                        }
+                        out.write(buffer, 0, read)
                         onBytesCopied?.invoke(bytes, contentLength)
                     }
                     out.flush()
@@ -359,12 +373,19 @@ internal class GlassesMediaLibrary(private val context: Context) {
             }
         }
 
-        fun readAllBytes(input: InputStream): ByteArray {
+        const val MAX_IMAGE_BYTES = 64L * 1024L * 1024L
+        const val MAX_VIDEO_BYTES = 2L * 1024L * 1024L * 1024L
+        const val MAX_AUDIO_BYTES = 64 * 1024 * 1024
+
+        fun readAllBytes(input: InputStream, maxBytes: Int = MAX_AUDIO_BYTES): ByteArray {
             val bos = ByteArrayOutputStream()
             val buffer = ByteArray(32 * 1024)
             while (true) {
                 val read = input.read(buffer)
                 if (read <= 0) break
+                if (bos.size() + read > maxBytes) {
+                    throw java.io.IOException("Media payload exceeded maximum size ($maxBytes bytes)")
+                }
                 bos.write(buffer, 0, read)
             }
             return bos.toByteArray()

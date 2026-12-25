@@ -15,6 +15,7 @@ import com.fersaiyan.cyanbridge.shared.glasses.AqcHotspotProtocol
 import com.fersaiyan.cyanbridge.shared.glasses.HeyCyanSyncChecks
 import com.fersaiyan.cyanbridge.shared.network.GlassesWifiNotify
 import com.fersaiyan.cyanbridge.shared.network.session.GlassesLinkClient
+import com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy
 import com.oudmon.ble.base.bluetooth.DeviceManager
 import com.oudmon.ble.base.communication.LargeDataHandler
 import com.oudmon.ble.base.communication.bigData.resp.GlassesDeviceNotifyListener
@@ -59,6 +60,10 @@ internal class HeyCyanHotspotSync(context: Context) {
     private val notifyListener = object : GlassesDeviceNotifyListener() {
         override fun parseData(cmdType: Int, response: GlassesDeviceNotifyRsp) {
             val notify = GlassesWifiNotify.parse(response.loadData) as? GlassesWifiNotify.GlassesIp ?: return
+            if (!UrlSecurityPolicy.isRfc1918PrivateIpv4(notify.ip)) {
+                Log.w(TAG, "Ignoring non-private IP reported over BLE")
+                return
+            }
             Log.i(TAG, "Glasses reported IP ${notify.ip} over BLE")
             bleIp = notify.ip
         }
@@ -413,7 +418,8 @@ internal class HeyCyanHotspotSync(context: Context) {
         throw HotspotSyncException("list_failed", "The glasses hotspot did not serve the media list ($lastError).")
     }
 
-    private fun mediaFile(url: String, fileName: String): HotspotMediaFile? {
+    internal fun mediaFile(url: String, fileName: String): HotspotMediaFile? {
+        if (!UrlSecurityPolicy.isSafeFilename(fileName)) return null
         val type = when (fileName.substringAfterLast('.', "").lowercase()) {
             "jpg", "jpeg", "png", "heic" -> VendorMediaType.PHOTO
             "mp4", "mov", "m4v" -> VendorMediaType.VIDEO
@@ -427,7 +433,21 @@ internal class HeyCyanHotspotSync(context: Context) {
 
     private fun fetch(client: OkHttpClient, url: String): Fetched = try {
         client.newCall(Request.Builder().url(url).build()).execute().use { response ->
-            Fetched(response.code, if (response.isSuccessful) response.body?.string().orEmpty() else "")
+            if (!response.isSuccessful) return Fetched(response.code, "")
+            val body = response.body ?: return Fetched(response.code, "")
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(16 * 1024)
+            body.byteStream().use { input ->
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read <= 0) break
+                    if (out.size() + read > MAX_MANIFEST_BYTES) {
+                        throw IOException("Media list exceeded $MAX_MANIFEST_BYTES bytes")
+                    }
+                    out.write(buffer, 0, read)
+                }
+            }
+            Fetched(response.code, out.toByteArray().decodeToString())
         }
     } catch (error: IOException) {
         Fetched(-1, "", error.message ?: error.javaClass.simpleName)
@@ -442,12 +462,22 @@ internal class HeyCyanHotspotSync(context: Context) {
         var lastError: IOException? = null
         repeat(DOWNLOAD_ATTEMPTS) { attempt ->
             coroutineContext.ensureActive()
-            val target = File(directory, "${System.nanoTime()}_${file.fileName}")
+            if (!UrlSecurityPolicy.isSafeFilename(file.fileName)) {
+                throw HotspotSyncException("unsafe_filename", "Refused unsafe media filename from glasses")
+            }
+            val canonicalDir = directory.canonicalFile
+            val target = File(canonicalDir, "${System.nanoTime()}_${file.fileName}").canonicalFile
+            if (target.parentFile != canonicalDir) {
+                throw HotspotSyncException("unsafe_filename", "Refused media path outside staging directory")
+            }
             try {
                 client.newCall(Request.Builder().url(file.url).build()).execute().use { response ->
                     if (!response.isSuccessful) throw IOException("HTTP ${response.code} for ${file.fileName}")
                     val body = response.body ?: throw IOException("Empty response for ${file.fileName}")
                     val total = body.contentLength()
+                    if (total > MAX_MEDIA_FILE_BYTES) {
+                        throw IOException("Media file ${file.fileName} exceeds maximum size ($total bytes)")
+                    }
                     body.byteStream().use { input ->
                         target.outputStream().use { output ->
                             val buffer = ByteArray(64 * 1024)
@@ -455,8 +485,11 @@ internal class HeyCyanHotspotSync(context: Context) {
                             while (true) {
                                 val read = input.read(buffer)
                                 if (read < 0) break
-                                output.write(buffer, 0, read)
                                 copied += read
+                                if (copied > MAX_MEDIA_FILE_BYTES) {
+                                    throw IOException("Media file ${file.fileName} exceeded maximum size")
+                                }
+                                output.write(buffer, 0, read)
                                 onBytes(file, copied, total)
                             }
                         }
@@ -513,11 +546,15 @@ internal class HeyCyanHotspotSync(context: Context) {
         private const val MEDIA_INDEX_ATTEMPTS = 3
         private const val MEDIA_INDEX_RETRY_MS = 6_000L
         private const val DOWNLOAD_ATTEMPTS = 2
+        private const val MAX_MANIFEST_BYTES = 4 * 1024 * 1024
+        private const val MAX_MEDIA_FILE_BYTES = 2L * 1024L * 1024L * 1024L
 
         private val BASE_CLIENT = OkHttpClient.Builder()
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
     }
 }

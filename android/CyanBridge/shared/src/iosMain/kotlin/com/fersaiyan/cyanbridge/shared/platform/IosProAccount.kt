@@ -27,6 +27,11 @@ import com.fersaiyan.cyanbridge.shared.billing.ProSettingsStore
 import com.fersaiyan.cyanbridge.shared.billing.ProSettingsToggles
 import com.fersaiyan.cyanbridge.shared.billing.ProVerifyRequest
 import com.fersaiyan.cyanbridge.shared.billing.isActiveLocally
+import com.fersaiyan.cyanbridge.shared.diagnostics.DiagnosticEvents
+import com.fersaiyan.cyanbridge.shared.diagnostics.DiagnosticReport
+import com.fersaiyan.cyanbridge.shared.diagnostics.DiagnosticReportComposer
+import com.fersaiyan.cyanbridge.shared.diagnostics.DiagnosticReportInput
+import com.fersaiyan.cyanbridge.shared.diagnostics.DiagnosticTrigger
 import com.fersaiyan.cyanbridge.shared.prefs.AppPrefs
 import com.fersaiyan.cyanbridge.shared.prefs.AssistantPrefs
 import com.fersaiyan.cyanbridge.shared.prefs.ProPrefs
@@ -35,8 +40,7 @@ import com.fersaiyan.cyanbridge.shared.settings.LocalizedPromptDefaults
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
+import platform.Foundation.NSBundle
 import platform.Foundation.NSThread
 import platform.Foundation.NSUUID
 import platform.UIKit.UIDevice
@@ -97,6 +101,7 @@ internal object IosProAccountCredentials : ProAccountCredentials {
  */
 internal object IosProAccountPlatform : ProAccountPlatform {
     private const val CALL_TIMEOUT_MS = 30_000L
+    private const val RESTORE_EVENT_WINDOW_MS = 24 * 60 * 60_000L
     private const val PURCHASES_OFF = "Purchases are not available in the iOS app. Sign in with the email of an existing Pro subscription instead."
 
     val relayBaseUrl: String get() = DEFAULT_RELAY_URL
@@ -259,22 +264,22 @@ internal object IosProAccountPlatform : ProAccountPlatform {
         return blocking { client.createWebCheckout(plan, provider, returnUrl, changePlan) }
     }
 
-    /** "Pro subscription not found" ▸ Send logs: a short report to the relay's /logs/submit. */
+    /** "Pro subscription not found" ▸ Send logs: a redacted report to the relay's /logs/submit. */
     override suspend fun sendRestoreFailureLogs(email: String): Result<String> = runCatching {
-        val device = UIDevice.currentDevice
-        val status = localStatus()
-        val payload = buildJsonObject {
-            put("issue_type", "pro_subscription_restore_failed")
-            put("description", "iOS user tried to restore an existing Pro subscription, but no active subscription was found after email verification.")
-            put("contact_email", email)
-            put("logs", PlatformLogger.recentLogs())
-            put("device_info", "${device.model} · ${device.systemName} ${device.systemVersion}")
-            put("extra_info", "Local active=${status.active} plan=${status.plan} provider=${entitlement.provider}")
-        }.toString()
+        val report = buildRestoreFailureReport(email)
+        val targetUrl = "$relayBaseUrl/logs/submit"
+        require(com.fersaiyan.cyanbridge.shared.ai.OpenAiCompatible.isCredentialTransportAllowed(targetUrl)) {
+            "Refusing to send logs over an insecure relay URL"
+        }
+        val token = apiToken()
+        val headers = buildMap {
+            put("Content-Type", "application/json; charset=utf-8")
+            if (token.isNotBlank()) put("Authorization", "Bearer $token")
+        }
         val response = PlatformHttpClient().post(
-            "$relayBaseUrl/logs/submit",
-            payload,
-            mapOf("Content-Type" to "application/json; charset=utf-8"),
+            targetUrl,
+            report.serialized,
+            headers,
         )
         check(response.isSuccessful) { "HTTP ${response.statusCode}" }
         runCatching {
@@ -283,6 +288,57 @@ internal object IosProAccountPlatform : ProAccountPlatform {
                 (json[key] as? kotlinx.serialization.json.JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
             }
         }.getOrNull() ?: "sent"
+    }
+
+    @OptIn(kotlin.experimental.ExperimentalNativeApi::class)
+    internal fun buildRestoreFailureReport(
+        email: String,
+        recentLogs: String = PlatformLogger.recentLogs(),
+        nowMs: Long = platformCurrentTimeMillis(),
+    ): DiagnosticReport {
+        val device = UIDevice.currentDevice
+        val status = localStatus()
+        val appVersion = NSBundle.mainBundle.objectForInfoDictionaryKey("CFBundleShortVersionString") as? String ?: "unknown"
+        val buildNumber = NSBundle.mainBundle.objectForInfoDictionaryKey("CFBundleVersion") as? String ?: "0"
+        return DiagnosticReportComposer.compose(
+            DiagnosticReportInput(
+                trigger = DiagnosticTrigger.PRO_RESTORE,
+                issueType = "pro_subscription_restore_failed",
+                description = "iOS user tried to restore an existing Pro subscription, but no active subscription was found after email verification.",
+                userNote = null,
+                contactEmail = email.trim().takeIf { it.isNotBlank() },
+                requestMetadata = "Pro recovery failed for the verified contact email",
+                appVersion = appVersion,
+                versionCode = buildNumber.toLongOrNull() ?: 0L,
+                buildType = if (Platform.isDebugBinary) "debug" else "release",
+                header = linkedMapOf(
+                    "app" to linkedMapOf(
+                        "platform" to "iOS",
+                        "version" to appVersion,
+                        "build" to buildNumber,
+                        "language" to IosAppLanguage.selectedId,
+                    ),
+                    "device" to linkedMapOf(
+                        "model" to device.model,
+                        "system" to "${device.systemName} ${device.systemVersion}",
+                    ),
+                    "pro" to linkedMapOf(
+                        "active" to status.active.toString(),
+                        "plan" to status.plan,
+                        "billing_provider" to entitlement.provider,
+                        "account_linked" to apiToken().isNotBlank().toString(),
+                    ),
+                    "ai" to linkedMapOf("provider" to AppPrefs.SharedSettings.providerType.get()),
+                ),
+                extraDiagnostics = "Local active=${status.active} plan=${status.plan} provider=${entitlement.provider}",
+                events = DiagnosticEvents.log.recent(nowMs - RESTORE_EVENT_WINDOW_MS),
+                eventWindowMs = RESTORE_EVENT_WINDOW_MS,
+                lastExit = null,
+                logcat = recentLogs,
+                createdAtMs = nowMs,
+                destination = relayBaseUrl.substringAfter("://").substringBefore('/'),
+            ),
+        )
     }
 
     // ── Donations: not offered on iOS ──
@@ -429,7 +485,9 @@ internal object IosRelaySettings : RelaySettings {
             // Pro, or free cloud questions (counted on this account's free allowance, IosFreeCloud).
             if (IosProAccountPlatform.entitlement.isActiveLocally() || IosFreeCloud.isActive) {
                 val token = IosProAccountPlatform.apiToken()
-                if (token.isNotBlank()) put("Authorization", "Bearer $token")
+                if (token.isNotBlank() && com.fersaiyan.cyanbridge.shared.ai.OpenAiCompatible.isCredentialTransportAllowed(baseUrl)) {
+                    put("Authorization", "Bearer $token")
+                }
             }
         }
 

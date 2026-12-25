@@ -95,9 +95,8 @@ internal fun parseCyanBridgeLineResponse(
 
 private fun isAllowedDownloadUrl(url: String?, debugBuild: Boolean): Boolean {
     if (url == null) return false
-    val parsed = runCatching { URL(url) }.getOrNull() ?: return false
-    if (parsed.host.isNullOrBlank()) return false
-    return parsed.protocol.equals("https", ignoreCase = true) || allowsDebugLocalHttp(url, debugBuild)
+    return com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isPublicHttpsUrl(url) ||
+        allowsDebugLocalHttp(url, debugBuild)
 }
 
 /** True when [file] is exactly the image the server described (size first, then SHA-256). */
@@ -208,7 +207,7 @@ internal class CyanBridgeLineClient(private val context: Context) {
                 conn.instanceFollowRedirects = false
                 val status = conn.responseCode
                 val stream = if (status in 200..299) conn.inputStream else conn.errorStream
-                val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                val body = com.fersaiyan.cyanbridge.shared.platform.readCappedText(stream)
                 parseCyanBridgeLineResponse(status, body, installed, requireDownloadUrl = download)
                     .also { Log.i(TAG, "lookup hw=${installed.hardwareVersion} fw=${installed.firmwareVersion}: ${it.summary()}") }
             } finally {

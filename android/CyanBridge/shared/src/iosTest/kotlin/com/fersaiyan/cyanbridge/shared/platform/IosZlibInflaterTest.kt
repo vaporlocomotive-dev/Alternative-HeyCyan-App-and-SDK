@@ -65,6 +65,23 @@ class IosZlibInflaterTest {
         assertFailsWith<BackupFormatException> { BackupZipReader.read(damaged, facts, IosZlibInflater) }
     }
 
+    @Test
+    fun refusesOversizedExpectedSizeWithoutHugeAllocation() {
+        assertFailsWith<IllegalArgumentException> {
+            IosZlibInflater.inflate(byteArrayOf(0x03, 0x00), -1)
+        }
+        assertFailsWith<IllegalArgumentException> {
+            IosZlibInflater.inflate(byteArrayOf(0x03, 0x00), IosZlibInflater.MAX_INFLATE_BYTES + 1)
+        }
+        assertFailsWith<IllegalArgumentException> {
+            IosZlibInflater.inflate(byteArrayOf(0x03, 0x00), Int.MAX_VALUE)
+        }
+        // Even within MAX_INFLATE_BYTES, a tiny stream claiming 32 MB fails after allocating only the initial 64 KB chunk.
+        assertFailsWith<IllegalStateException> {
+            IosZlibInflater.inflate(byteArrayOf(0x03, 0x00), 32 * 1024 * 1024)
+        }
+    }
+
     private fun facts(): String = buildString {
         append("# User Facts\n\n")
         repeat(200) { append("- Likes coffee number ").append(it).append('\n') }

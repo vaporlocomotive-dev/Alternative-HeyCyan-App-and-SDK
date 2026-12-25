@@ -7,12 +7,16 @@ import platform.Foundation.NSDateFormatter
 import platform.Foundation.NSDocumentDirectory
 import platform.Foundation.NSFileHandle
 import platform.Foundation.NSFileManager
+import platform.Foundation.NSFileProtectionCompleteUntilFirstUserAuthentication
+import platform.Foundation.NSFileProtectionKey
 import platform.Foundation.NSFileSize
 import platform.Foundation.NSLock
 import platform.Foundation.NSLog
 import platform.Foundation.NSNumber
 import platform.Foundation.NSSearchPathForDirectoriesInDomains
 import platform.Foundation.NSString
+import platform.Foundation.NSURL
+import platform.Foundation.NSURLIsExcludedFromBackupKey
 import platform.Foundation.NSUTF8StringEncoding
 import platform.Foundation.NSUserDomainMask
 import platform.Foundation.create
@@ -89,7 +93,15 @@ actual object PlatformLogger {
         val fileManager = NSFileManager.defaultManager
         val size = (fileManager.attributesOfItemAtPath(path, null)?.get(NSFileSize) as? NSNumber)?.longLongValue ?: 0L
         if (size > MAX_LOG_FILE_BYTES) fileManager.removeItemAtPath(path, null)
-        if (!fileManager.fileExistsAtPath(path)) fileManager.createFileAtPath(path, null, null)
+        val protectionAttributes = mapOf<Any?, Any?>(
+            NSFileProtectionKey to NSFileProtectionCompleteUntilFirstUserAuthentication,
+        )
+        if (!fileManager.fileExistsAtPath(path)) {
+            fileManager.createFileAtPath(path, null, protectionAttributes)
+        } else {
+            fileManager.setAttributes(protectionAttributes, ofItemAtPath = path, error = null)
+        }
+        NSURL.fileURLWithPath(path).setResourceValue(true, forKey = NSURLIsExcludedFromBackupKey, error = null)
         return NSFileHandle.fileHandleForWritingAtPath(path)?.also { it.seekToEndOfFile() }
     }
 }
