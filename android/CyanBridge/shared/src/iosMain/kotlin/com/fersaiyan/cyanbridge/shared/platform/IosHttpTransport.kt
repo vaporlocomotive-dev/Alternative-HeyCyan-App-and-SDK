@@ -1,8 +1,10 @@
 package com.fersaiyan.cyanbridge.shared.platform
 
+import com.fersaiyan.cyanbridge.shared.ai.OpenAiCompatible
 import com.fersaiyan.cyanbridge.shared.ai.RelayEventStream
 import com.fersaiyan.cyanbridge.shared.diagnostics.DiagnosticEvents
 import com.fersaiyan.cyanbridge.shared.diagnostics.DiagnosticSubsystem
+import com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.ObjCSignatureOverride
 import kotlinx.coroutines.CancellationException
@@ -14,6 +16,7 @@ import platform.Foundation.NSHTTPURLResponse
 import platform.Foundation.NSMutableURLRequest
 import platform.Foundation.NSString
 import platform.Foundation.NSURL
+import platform.Foundation.NSURLRequest
 import platform.Foundation.NSURLResponse
 import platform.Foundation.NSURLSession
 import platform.Foundation.NSURLSessionConfiguration
@@ -43,12 +46,13 @@ import platform.darwin.NSObject
 internal object IosHttpTransport : HttpTransport {
     private const val TAG = "IosHttpTransport"
 
-    /** Plain requests (completion handler); the system pools its connections per host. */
+    /** Plain requests (completion handler); refuses redirects so relay tokens never leave the origin. */
+    private val plainDelegate = NoRedirectSessionDelegate()
     internal val session: NSURLSession by lazy {
         val config = NSURLSessionConfiguration.defaultSessionConfiguration
         config.HTTPMaximumConnectionsPerHost = 4
         config.waitsForConnectivity = false
-        NSURLSession.sessionWithConfiguration(config)
+        NSURLSession.sessionWithConfiguration(config, delegate = plainDelegate, delegateQueue = null)
     }
 
     /** Streamed requests go through one delegate session (callbacks on its own serial queue). */
@@ -71,6 +75,10 @@ internal object IosHttpTransport : HttpTransport {
                 val http = response as? NSHTTPURLResponse
                 val code = http?.statusCode?.toInt() ?: -1
                 if (code !in 200..299) DiagnosticEvents.warn(DiagnosticSubsystem.PRO, "HTTP $code", requestFields(request))
+                if (data != null && !isWithinResponseCap(data.length)) {
+                    cont.resumeWith(Result.failure(Exception(responseCapErrorMessage())))
+                    return@dataTaskWithRequest
+                }
                 val bytes = data?.toKotlinBytes()
                 cont.resumeWith(
                     Result.success(
@@ -91,8 +99,10 @@ internal object IosHttpTransport : HttpTransport {
         task.resume()
         var response: NSHTTPURLResponse? = null
         var streaming = false
+        var completed = false
         val pending = StringBuilder()
         val other = ArrayList<ByteArray>()
+        var otherBytes = 0L
         // Bytes of a line split across chunks (a UTF-8 character may be split too).
         var carry = ByteArray(0)
         try {
@@ -106,10 +116,16 @@ internal object IosHttpTransport : HttpTransport {
                         if (code !in 200..299) DiagnosticEvents.warn(DiagnosticSubsystem.PRO, "HTTP $code", requestFields(request))
                     }
                     is StreamEvent.Data -> if (streaming) {
+                        if (!isWithinResponseByteCount(carry.size.toLong(), event.bytes.size.toLong())) {
+                            throw Exception(responseCapErrorMessage())
+                        }
                         val bytes = if (carry.isEmpty()) event.bytes else carry + event.bytes
                         var start = 0
                         for (i in bytes.indices) {
                             if (bytes[i] == '\n'.code.toByte()) {
+                                if (!isWithinResponseByteCount(pending.length.toLong(), (i - start).toLong())) {
+                                    throw Exception(responseCapErrorMessage())
+                                }
                                 pending.append(bytes.decodeToString(start, i))
                                 onLine(pending.toString())
                                 pending.clear()
@@ -117,10 +133,19 @@ internal object IosHttpTransport : HttpTransport {
                             }
                         }
                         carry = if (start < bytes.size) bytes.copyOfRange(start, bytes.size) else ByteArray(0)
+                        if (!isWithinResponseByteCount(pending.length.toLong(), carry.size.toLong())) {
+                            throw Exception(responseCapErrorMessage())
+                        }
                     } else {
+                        if (!isWithinResponseByteCount(otherBytes, event.bytes.size.toLong())) {
+                            throw Exception(responseCapErrorMessage())
+                        }
                         other += event.bytes
+                        otherBytes += event.bytes.size
                     }
+                    StreamEvent.Overflow -> throw Exception(responseCapErrorMessage())
                     is StreamEvent.Done -> {
+                        completed = true
                         event.error?.let { error ->
                             DiagnosticEvents.warn(DiagnosticSubsystem.PRO, "HTTP stream failed", requestFields(request))
                             throw Exception(error.localizedDescription)
@@ -133,6 +158,7 @@ internal object IosHttpTransport : HttpTransport {
             task.cancel()
             throw cancelled
         } finally {
+            if (!completed) task.cancel()
             streamDelegate.unregister(task)
         }
         val code = response?.statusCode?.toInt() ?: -1
@@ -154,7 +180,12 @@ internal object IosHttpTransport : HttpTransport {
         nsRequest.HTTPMethod = request.method.uppercase()
         // NSURLRequest's timeout is the idle time between packets: the read timeout (connect is bounded by it too).
         nsRequest.setTimeoutInterval(maxOf(request.readTimeoutMs, request.connectTimeoutMs) / 1000.0)
-        request.headers.forEach { (name, value) -> nsRequest.setValue(value, forHTTPHeaderField = name) }
+        val headers = if (OpenAiCompatible.isCredentialTransportAllowed(request.url)) {
+            request.headers
+        } else {
+            UrlSecurityPolicy.stripSensitiveHeaders(request.headers)
+        }
+        headers.forEach { (name, value) -> nsRequest.setValue(value, forHTTPHeaderField = name) }
         val body = request.body
         if (body != null) {
             @Suppress("CAST_NEVER_SUCCEEDS")
@@ -182,6 +213,7 @@ internal object IosHttpTransport : HttpTransport {
     private sealed interface StreamEvent {
         class Response(val response: NSHTTPURLResponse?) : StreamEvent
         class Data(val bytes: ByteArray) : StreamEvent
+        object Overflow : StreamEvent
         class Done(val error: NSError?) : StreamEvent
     }
 
@@ -201,6 +233,17 @@ internal object IosHttpTransport : HttpTransport {
         @ObjCSignatureOverride
         override fun URLSession(
             session: NSURLSession,
+            task: NSURLSessionTask,
+            willPerformHTTPRedirection: NSHTTPURLResponse,
+            newRequest: NSURLRequest,
+            completionHandler: (NSURLRequest?) -> Unit,
+        ) {
+            completionHandler(null)
+        }
+
+        @ObjCSignatureOverride
+        override fun URLSession(
+            session: NSURLSession,
             dataTask: NSURLSessionDataTask,
             didReceiveResponse: NSURLResponse,
             completionHandler: (NSURLSessionResponseDisposition) -> Unit,
@@ -211,6 +254,11 @@ internal object IosHttpTransport : HttpTransport {
 
         @ObjCSignatureOverride
         override fun URLSession(session: NSURLSession, dataTask: NSURLSessionDataTask, didReceiveData: NSData) {
+            if (!isWithinResponseCap(didReceiveData.length)) {
+                channel(dataTask)?.trySend(StreamEvent.Overflow)
+                dataTask.cancel()
+                return
+            }
             channel(dataTask)?.trySend(StreamEvent.Data(didReceiveData.toKotlinBytes()))
         }
 
@@ -223,3 +271,10 @@ internal object IosHttpTransport : HttpTransport {
         }
     }
 }
+
+internal fun isWithinResponseCap(length: ULong): Boolean = length <= HttpResponseCap.MAX_BYTES.toULong()
+
+internal fun isWithinResponseByteCount(currentBytes: Long, addedBytes: Long): Boolean =
+    currentBytes >= 0L && addedBytes >= 0L && addedBytes <= HttpResponseCap.MAX_BYTES - currentBytes
+
+internal fun responseCapErrorMessage(): String = "HTTP response exceeds ${HttpResponseCap.MAX_BYTES} bytes"

@@ -23,6 +23,7 @@ import kotlinx.coroutines.launch
 object GlassesCatalogClient {
     private const val TAG = "GlassesCatalog"
     private const val REFRESH_INTERVAL_MS = 7L * 24 * 60 * 60 * 1000
+    private const val MAX_CATALOG_BYTES = 512 * 1024
 
     /** Apply the cached catalogue at startup, then refresh from the website when it is due. */
     fun loadAndRefresh(context: Context) {
@@ -41,8 +42,14 @@ object GlassesCatalogClient {
     }
 
     private fun refresh(context: Context) {
-        val url = URL("${AiProviderPrefs.getRelayBaseUrl(context).trimEnd('/')}/api/public/glasses-catalog")
+        val relayBase = AiProviderPrefs.getRelayBaseUrl(context).trim().trimEnd('/')
+        if (!com.fersaiyan.cyanbridge.shared.ai.OpenAiCompatible.isCredentialTransportAllowed(relayBase)) {
+            Log.w(TAG, "Refusing catalogue refresh over insecure relay URL")
+            return
+        }
+        val url = URL("$relayBase/api/public/glasses-catalog")
         val connection = (url.openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = false
             requestMethod = "GET"
             connectTimeout = 5000
             readTimeout = 5000
@@ -56,7 +63,11 @@ object GlassesCatalogClient {
                     Log.i(TAG, "catalogue unchanged (304)")
                 }
                 HttpURLConnection.HTTP_OK -> {
-                    val body = connection.inputStream.bufferedReader().use { it.readText() }
+                    val body = readBoundedUtf8(connection.inputStream, MAX_CATALOG_BYTES)
+                    if (body == null) {
+                        Log.w(TAG, "fetched catalogue exceeded $MAX_CATALOG_BYTES bytes; keeping current hints")
+                        return
+                    }
                     val catalog = GlassesCatalog.parse(body)
                     if (catalog == null) {
                         Log.w(TAG, "fetched catalogue did not parse; keeping current hints")
@@ -73,5 +84,19 @@ object GlassesCatalogClient {
         } finally {
             connection.disconnect()
         }
+    }
+
+    private fun readBoundedUtf8(input: java.io.InputStream, maxBytes: Int): String? {
+        val out = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(8 * 1024)
+        input.use { stream ->
+            while (true) {
+                val read = stream.read(buffer)
+                if (read <= 0) break
+                if (out.size() + read > maxBytes) return null
+                out.write(buffer, 0, read)
+            }
+        }
+        return out.toByteArray().decodeToString()
     }
 }

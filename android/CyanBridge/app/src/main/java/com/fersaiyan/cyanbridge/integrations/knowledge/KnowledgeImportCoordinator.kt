@@ -120,17 +120,28 @@ object KnowledgeImportCoordinator {
         return listOf(parsed)
     }
 
-    private fun parseZip(bytes: ByteArray, expectedSource: KnowledgeSource?): List<ExternalAiExportParser.Parsed> {
+    internal const val MAX_ZIP_ENTRIES = 1_000
+    internal const val MAX_ZIP_ENTRY_BYTES = 40_000_000
+    internal const val MAX_ZIP_TOTAL_BYTES = 64_000_000
+
+    internal fun parseZip(bytes: ByteArray, expectedSource: KnowledgeSource?): List<ExternalAiExportParser.Parsed> {
         val parsed = mutableListOf<ExternalAiExportParser.Parsed>()
+        var entryCount = 0
+        var totalExtractedBytes = 0L
         ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
             var entry = zip.nextEntry
             while (entry != null) {
+                entryCount++
+                require(entryCount <= MAX_ZIP_ENTRIES) { "ZIP archive contains too many entries." }
                 if (!entry.isDirectory && entry.name.lowercase().endsWith(".json")) {
                     val simple = entry.name.substringAfterLast('/')
                     val likelyConversationFile = simple.contains("conversation", true) ||
                         simple.contains("chat", true) || simple.contains("claude", true)
                     if (likelyConversationFile) {
-                        val entryBytes = zip.readBytesLimited(40_000_000)
+                        val remaining = (MAX_ZIP_TOTAL_BYTES - totalExtractedBytes).coerceAtLeast(0L)
+                        val cap = minOf(MAX_ZIP_ENTRY_BYTES.toLong(), remaining).toInt()
+                        val entryBytes = zip.readBytesLimited(cap)
+                        totalExtractedBytes += entryBytes.size
                         runCatching {
                             ExternalAiExportParser.parseJson(entryBytes, sourceHintFilename(simple, expectedSource))
                         }.getOrNull()?.let(parsed::add)

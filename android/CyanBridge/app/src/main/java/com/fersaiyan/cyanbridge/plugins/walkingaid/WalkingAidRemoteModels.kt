@@ -140,7 +140,8 @@ internal object WalkingAidRemoteModels {
             .connectTimeout(5, TimeUnit.SECONDS).readTimeout(5, TimeUnit.SECONDS).callTimeout(8, TimeUnit.SECONDS).build()
     }
     private val getClient by lazy {
-        OkHttpClient.Builder().connectTimeout(5, TimeUnit.SECONDS).readTimeout(5, TimeUnit.SECONDS)
+        OkHttpClient.Builder().followSslRedirects(false)
+            .connectTimeout(5, TimeUnit.SECONDS).readTimeout(5, TimeUnit.SECONDS)
             .callTimeout(10, TimeUnit.SECONDS).build()
     }
 

@@ -7,6 +7,7 @@ import com.fersaiyan.cyanbridge.localmodels.device.DeviceCapabilityService
 import com.fersaiyan.cyanbridge.localmodels.storage.InstalledLocalModel
 import com.fersaiyan.cyanbridge.localmodels.storage.LocalModelFileUtils
 import com.fersaiyan.cyanbridge.localmodels.storage.LocalModelStorageRepository
+import com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -35,6 +36,20 @@ class LocalModelDownloadManager(
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(5, TimeUnit.MINUTES)
         .writeTimeout(30, TimeUnit.SECONDS)
+        // Allow HTTPS CDN redirects (OkHttp strips Authorization cross-host), never downgrade to HTTP,
+        // and refuse redirects to loopback/private/link-local hosts.
+        .followSslRedirects(false)
+        .addNetworkInterceptor { chain ->
+            val request = chain.request()
+            if (!UrlSecurityPolicy.isPublicHttpsUrl(request.url.toString())) {
+                throw java.io.IOException("Blocked non-public or non-HTTPS model download hop")
+            }
+            val remote = chain.connection()?.socket()?.inetAddress
+            if (remote != null && com.fersaiyan.cyanbridge.plugins.mentra.MiniappHttpSecurityPolicy.isDisallowedAddress(remote)) {
+                throw java.io.IOException("Blocked local/private network address during model download")
+            }
+            chain.proceed(request)
+        }
         .build(),
 ) {
     companion object {
@@ -53,6 +68,7 @@ class LocalModelDownloadManager(
     ): InstalledLocalModel = withContext(Dispatchers.IO) {
         require(entry.enabled) { "Model is disabled in catalog" }
         val source = entry.sourceUrl ?: throw IllegalStateException("No direct source URL for this model")
+        require(UrlSecurityPolicy.isPublicHttpsUrl(source)) { "Model download URL must be a public HTTPS URL" }
 
         LocalModelStorageRepository.ensureDirs(context)
         LocalModelStorageRepository.findByCatalogId(context, entry.id)?.let { existing ->
@@ -136,7 +152,7 @@ class LocalModelDownloadManager(
         source: String,
     ): InstalledLocalModel {
         val requestBuilder = Request.Builder().url(source).get()
-        if (!authToken.isNullOrBlank() && source.contains("huggingface.co", ignoreCase = true)) {
+        if (!authToken.isNullOrBlank() && UrlSecurityPolicy.isHuggingFaceHttpsUrl(source)) {
             requestBuilder.addHeader("Authorization", "Bearer ${authToken.trim()}")
         }
         val request = requestBuilder.build()
@@ -173,6 +189,17 @@ class LocalModelDownloadManager(
                 throw IllegalStateException("Not enough free space to download this model")
             }
 
+            val maxStreamBytes = if (!entry.sha256.isNullOrBlank() && entry.sizeBytes > 0L) {
+                entry.sizeBytes
+            } else if (serverContentLength > 0L) {
+                serverContentLength
+            } else {
+                16L * 1024L * 1024L * 1024L
+            }
+            if (serverContentLength > maxStreamBytes) {
+                throw IllegalStateException("Download exceeds expected size ($serverContentLength > $maxStreamBytes bytes)")
+            }
+
             body.byteStream().use { input ->
                 FileOutputStream(tmpFile).use { output ->
                     val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
@@ -186,8 +213,11 @@ class LocalModelDownloadManager(
 
                         val n = input.read(buffer)
                         if (n <= 0) break
-                        output.write(buffer, 0, n)
                         downloaded += n
+                        if (downloaded > maxStreamBytes) {
+                            throw IllegalStateException("Download exceeded maximum expected size ($maxStreamBytes bytes)")
+                        }
+                        output.write(buffer, 0, n)
                         onProgress(
                             LocalModelDownloadProgress(
                                 modelId = entry.id,

@@ -3,6 +3,10 @@ package com.fersaiyan.cyanbridge.ui.nav
 import android.content.Context
 import android.content.Intent
 import android.view.WindowManager
+import com.fersaiyan.cyanbridge.shared.prefs.PrefsFile
+import com.fersaiyan.cyanbridge.shared.prefs.sharedPreferences
+import java.security.MessageDigest
+import java.security.SecureRandom
 import com.fersaiyan.cyanbridge.MainActivity
 import com.fersaiyan.cyanbridge.R
 import com.fersaiyan.cyanbridge.agent.LocalModelTestDestination
@@ -111,6 +115,7 @@ enum class AppRoute(
         // The action keeps PendingIntents for different screens apart (extras do not count).
         .setAction(ACTION_PREFIX + name)
         .putExtra(EXTRA_ROUTE, name)
+        .putExtra(EXTRA_ROUTE_TOKEN, InternalRouteAuth.token(context))
 
     internal fun createScreen(): NavScreen = when (this) {
         APPEARANCE -> AppearanceDestination()
@@ -158,16 +163,63 @@ enum class AppRoute(
 
     companion object {
         const val EXTRA_ROUTE = "com.fersaiyan.cyanbridge.nav.ROUTE"
+        const val EXTRA_ROUTE_TOKEN = "com.fersaiyan.cyanbridge.nav.ROUTE_TOKEN"
         private const val ACTION_PREFIX = "com.fersaiyan.cyanbridge.nav.OPEN_"
 
-        fun from(intent: Intent?): AppRoute? =
-            intent?.getStringExtra(EXTRA_ROUTE)?.let { name -> entries.firstOrNull { it.name == name } }
+        /**
+         * Returns the requested internal route only when the intent carries this installation's
+         * app-private route token (rejects forged external intents delivered to exported [MainActivity]).
+         */
+        fun from(context: Context, intent: Intent?): AppRoute? {
+            if (intent == null) return null
+            val routeName = intent.getStringExtra(EXTRA_ROUTE) ?: return null
+            val route = entries.firstOrNull { it.name == routeName } ?: return null
+            val provided = intent.getStringExtra(EXTRA_ROUTE_TOKEN) ?: return null
+            val expected = InternalRouteAuth.token(context)
+            if (!MessageDigest.isEqual(provided.toByteArray(Charsets.UTF_8), expected.toByteArray(Charsets.UTF_8))) {
+                return null
+            }
+            return route
+        }
 
         /**
          * The launcher icon or a pinned shortcut reaching the running (singleTask) Activity. It brings the
          * app back as it was, as when every screen was its own Activity, instead of the glasses screen.
          */
-        fun isLauncherReentry(intent: Intent): Boolean =
-            intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_LAUNCHER) && from(intent) == null
+        fun isLauncherReentry(context: Context, intent: Intent): Boolean =
+            intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_LAUNCHER) && from(context, intent) == null
+    }
+}
+
+/**
+ * Per-install secret authenticating internal [AppRoute] intents delivered to exported [MainActivity].
+ * Stored in an app-private, backup-excluded preferences file so notification [android.app.PendingIntent]s
+ * keep working across process death while third-party apps cannot forge internal routes or extras.
+ */
+internal object InternalRouteAuth {
+    internal const val PREFS_NAME = "internal_route_auth"
+    private val prefsFile = object : PrefsFile(PREFS_NAME) {}
+    private const val KEY_TOKEN = "route_token"
+    private val lock = Any()
+    @Volatile
+    private var cachedToken: String? = null
+
+    fun token(context: Context): String {
+        cachedToken?.let { return it }
+        val appContext = context.applicationContext ?: context
+        return synchronized(lock) {
+            cachedToken?.let { return@synchronized it }
+            val prefs = prefsFile.sharedPreferences(appContext)
+            val existing = prefs.getString(KEY_TOKEN, null)?.takeIf { it.length >= 32 }
+            val resolved = existing ?: ByteArray(32).also(SecureRandom()::nextBytes)
+                .joinToString("") { "%02x".format(it) }
+                .also { prefs.edit().putString(KEY_TOKEN, it).apply() }
+            cachedToken = resolved
+            resolved
+        }
+    }
+
+    internal fun clearCacheForTest() {
+        synchronized(lock) { cachedToken = null }
     }
 }

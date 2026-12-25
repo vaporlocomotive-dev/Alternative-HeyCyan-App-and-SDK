@@ -185,8 +185,20 @@ internal class ExternalAssistantHandoff(
         return runCatching {
             val dir = (context.getExternalFilesDir("image-questions") ?: File(context.filesDir, "image-questions"))
                 .apply { mkdirs() }
-            val extension = source.extension.ifBlank { "jpg" }
-            File(dir, "AI_Share_${System.currentTimeMillis()}.$extension").also { target ->
+            val now = System.currentTimeMillis()
+            dir.listFiles()
+                ?.filter { it.isFile && it.name.startsWith("AI_Share_") }
+                ?.sortedByDescending { it.lastModified() }
+                ?.forEachIndexed { index, old ->
+                    if (index >= 4 || now - old.lastModified() > 60L * 60L * 1000L) {
+                        runCatching { old.delete() }
+                    }
+                }
+            val extension = source.extension.lowercase()
+                .filter { it in 'a'..'z' || it in '0'..'9' }
+                .take(8)
+                .ifBlank { "jpg" }
+            File(dir, "AI_Share_$now.$extension").also { target ->
                 source.copyTo(target, overwrite = true)
             }
         }.onFailure { error ->

@@ -48,6 +48,8 @@ data class RtspDescription(
     }
 
     companion object {
+        private const val MAX_SDP_TRACKS = 16
+
         /**
          * Rewrites a DESCRIBE response for local viewers: connection set to 127.0.0.1, track
          * controls renamed `trackN` (interleaved channels 2N-2/2N-1), everything else kept.
@@ -70,6 +72,7 @@ data class RtspDescription(
                         line.startsWith("c=") -> "c=IN IP4 127.0.0.1"
                         line.startsWith("m=") -> {
                             mediaIndex++
+                            if (mediaIndex >= MAX_SDP_TRACKS) throw RtspFormatException("Too many SDP tracks")
                             mediaType = line.substringAfter("m=").substringBefore(' ')
                             line
                         }

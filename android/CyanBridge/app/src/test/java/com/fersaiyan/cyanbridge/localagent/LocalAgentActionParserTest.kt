@@ -72,4 +72,26 @@ class LocalAgentActionParserTest {
             assertTrue(json, LocalAgentActionParser.parseList(json).isEmpty())
         }
     }
+
+    @Test
+    fun `enforces input bounds, wait caps, and field sanitization`() {
+        val oversized = "[" + "{\"type\":\"press_enter\"},".repeat(4_000) + "{\"type\":\"press_enter\"}]"
+        assertTrue(LocalAgentActionParser.parseList(oversized).isEmpty())
+
+        val largeBatch = "[" + List(LocalAgentActionParser.MAX_ACTIONS_PER_BATCH + 10) { """{"type":"press_enter"}""" }.joinToString(",") + "]"
+        assertEquals(LocalAgentActionParser.MAX_ACTIONS_PER_BATCH, LocalAgentActionParser.parseList(largeBatch).size)
+
+        val hugeWait = LocalAgentActionParser.parseList("""{"type":"wait","ms":999999999999}""").single() as LocalAgentAction.Wait
+        assertEquals(LocalAgentActionParser.MAX_WAIT_MS, hugeWait.ms)
+
+        listOf(
+            """{"type":"open_app","app_name":"../Settings"}""",
+            """{"type":"open_app","app_name":"com/evil/app"}""",
+            """{"type":"make_call","number":"123;rm -rf /"}""",
+            """{"type":"send_sms","number":"tel:12345","message":"hi"}""",
+            """{"type":"send_email","to":"a@b.com\r\nBcc:evil@x.com","subject":"s","body":"b"}""",
+        ).forEach { json ->
+            assertTrue("Expected $json to be rejected", LocalAgentActionParser.parseList(json).isEmpty())
+        }
+    }
 }

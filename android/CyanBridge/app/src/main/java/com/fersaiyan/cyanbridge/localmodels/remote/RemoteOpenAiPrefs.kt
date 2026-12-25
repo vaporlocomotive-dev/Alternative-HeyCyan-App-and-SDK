@@ -83,20 +83,8 @@ object RemoteOpenAiPrefs {
     }
 
     /** API keys may use cleartext only on loopback, LAN, or Tailscale addresses. */
-    fun isCredentialTransportAllowed(baseUrl: String): Boolean {
-        val uri = runCatching { URI(baseUrl.trim()) }.getOrNull() ?: return false
-        if (uri.scheme.equals("https", ignoreCase = true)) return true
-        if (!uri.scheme.equals("http", ignoreCase = true)) return false
-        val host = uri.host?.lowercase().orEmpty()
-        if (host == "localhost" || host.endsWith(".local") || host.endsWith(".ts.net")) return true
-        val parts = host.split('.').mapNotNull { it.toIntOrNull() }
-        if (parts.size != 4 || parts.any { it !in 0..255 }) return false
-        return parts[0] == 10 ||
-            parts[0] == 127 ||
-            (parts[0] == 192 && parts[1] == 168) ||
-            (parts[0] == 172 && parts[1] in 16..31) ||
-            (parts[0] == 100 && parts[1] in 64..127)
-    }
+    fun isCredentialTransportAllowed(baseUrl: String): Boolean =
+        com.fersaiyan.cyanbridge.shared.ai.OpenAiCompatible.isCredentialTransportAllowed(baseUrl)
 }
 
 internal fun isRemoteOpenAiActive(enabled: Boolean, baseUrl: String, model: String): Boolean {

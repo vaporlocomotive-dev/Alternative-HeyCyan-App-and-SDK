@@ -20,6 +20,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -75,6 +76,10 @@ internal class MentraRtmpIngest(
                 } catch (error: IOException) {
                     if (active.get()) Log.w(TAG, "Ingest accept failed: ${error.message}")
                     break
+                }
+                if (connections.size >= MAX_CONNECTIONS) {
+                    runCatching { socket.close() }
+                    continue
                 }
                 connections += socket
                 thread("publisher") { serve(socket) }
@@ -212,6 +217,7 @@ internal class MentraRtmpIngest(
         const val TAG = "MentraLiveStream"
         const val DEFAULT_PORT = 1935
         private const val BACKLOG = 4
+        private const val MAX_CONNECTIONS = 16
         private const val READ_TIMEOUT_MS = 15_000
         private const val READ_BUFFER_BYTES = 64 * 1024
     }
@@ -261,6 +267,7 @@ internal class LoopbackTsServer(private val token: String) {
     }
 
     private val active = AtomicBoolean(false)
+    private val activeConnections = AtomicInteger(0)
     private val viewers = CopyOnWriteArrayList<Viewer>()
     private val gopLock = Any()
     private val gop = ArrayList<TsChunk>()
@@ -281,7 +288,18 @@ internal class LoopbackTsServer(private val token: String) {
                 } catch (error: IOException) {
                     break
                 }
-                Thread({ serve(socket) }, "MentraTs-viewer").apply { isDaemon = true }.start()
+                if (activeConnections.incrementAndGet() > MAX_VIEWERS) {
+                    activeConnections.decrementAndGet()
+                    runCatching { socket.close() }
+                    continue
+                }
+                Thread({
+                    try {
+                        serve(socket)
+                    } finally {
+                        activeConnections.decrementAndGet()
+                    }
+                }, "MentraTs-viewer").apply { isDaemon = true }.start()
             }
         }, "MentraTs-accept").apply { isDaemon = true }.start()
         return "http://127.0.0.1:${listener.localPort}$path"
@@ -306,9 +324,23 @@ internal class LoopbackTsServer(private val token: String) {
         try {
             socket.soTimeout = 10_000
             socket.tcpNoDelay = true
-            val request = readRequestLine(socket.getInputStream())
-            val target = request.split(' ').getOrNull(1)?.substringBefore('?')
+            val headerBlock = readHeaders(socket.getInputStream())
+            val lines = headerBlock.lineSequence().map { it.trimEnd('\r') }.filter { it.isNotEmpty() }.toList()
+            val request = lines.firstOrNull().orEmpty().trim()
             val out = socket.getOutputStream()
+            val hasForbiddenBrowserHeader = lines.drop(1).any { line ->
+                val name = line.substringBefore(':').trim()
+                name.equals("Origin", ignoreCase = true) || name.startsWith("Sec-Fetch-", ignoreCase = true)
+            }
+            val hostHeader = lines.drop(1).firstOrNull {
+                it.substringBefore(':').trim().equals("Host", ignoreCase = true)
+            }?.substringAfter(':')?.trim()
+            if (hasForbiddenBrowserHeader || (hostHeader != null && !isLoopbackHost(hostHeader, server?.localPort ?: 0))) {
+                out.write("HTTP/1.0 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
+                out.flush()
+                return
+            }
+            val target = request.split(' ').getOrNull(1)?.substringBefore('?')
             if (!request.startsWith("GET ") || target != path) {
                 out.write("HTTP/1.0 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
                 out.flush()
@@ -337,8 +369,8 @@ internal class LoopbackTsServer(private val token: String) {
         }
     }
 
-    /** Reads the request line and drains the headers. */
-    private fun readRequestLine(input: InputStream): String {
+    /** Reads the request line and headers up to [MAX_REQUEST_BYTES]. */
+    private fun readHeaders(input: InputStream): String {
         val header = StringBuilder()
         var previous = -1
         var blankLine = false
@@ -349,7 +381,16 @@ internal class LoopbackTsServer(private val token: String) {
             blankLine = header.endsWith("\r\n\r\n") || (next == '\n'.code && previous == '\n'.code)
             previous = next
         }
-        return header.lineSequence().firstOrNull().orEmpty().trim()
+        return header.toString()
+    }
+
+    private fun isLoopbackHost(rawHost: String, localPort: Int): Boolean {
+        val trimmed = rawHost.trim().lowercase()
+        if (trimmed.isEmpty() || '@' in trimmed || trimmed.count { it == ':' } > 1) return false
+        val host = trimmed.substringBefore(':')
+        val port = if (':' in trimmed) trimmed.substringAfter(':').toIntOrNull() ?: return false else null
+        if (port != null && localPort > 0 && port != localPort) return false
+        return host == "127.0.0.1" || host == "localhost"
     }
 
     fun stop() {
@@ -368,5 +409,6 @@ internal class LoopbackTsServer(private val token: String) {
         const val MAX_VIEWER_QUEUE_BYTES = 4 * 1024 * 1024
         const val MAX_GOP_CACHE_BYTES = 6 * 1024 * 1024
         const val MAX_REQUEST_BYTES = 8 * 1024
+        const val MAX_VIEWERS = 16
     }
 }

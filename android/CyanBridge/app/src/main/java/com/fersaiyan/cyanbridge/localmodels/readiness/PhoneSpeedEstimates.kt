@@ -65,8 +65,14 @@ object PhoneSpeedEstimates {
     }
 
     private fun refresh(context: Context) {
-        val url = URL("${AiProviderPrefs.getRelayBaseUrl(context).trimEnd('/')}/api/public/phone-speed")
+        val relayBase = AiProviderPrefs.getRelayBaseUrl(context).trim().trimEnd('/')
+        if (!com.fersaiyan.cyanbridge.shared.ai.OpenAiCompatible.isCredentialTransportAllowed(relayBase)) {
+            Log.w(TAG, "Refusing phone-speed refresh over insecure relay URL")
+            return
+        }
+        val url = URL("$relayBase/api/public/phone-speed")
         val connection = (url.openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = false
             requestMethod = "GET"
             connectTimeout = 5000
             readTimeout = 5000
