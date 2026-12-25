@@ -173,23 +173,32 @@ class WebPluginStore(context: Context) {
     }
 }
 
-/** Raw DEFLATE with [Inflater], refusing output beyond the size the archive declares. */
+/** Raw DEFLATE with [Inflater], refusing oversized allocations and output beyond the declared size. */
 internal object JavaRawInflater : RawInflater {
+    const val MAX_INFLATE_BYTES: Int = com.fersaiyan.cyanbridge.shared.backup.BackupZipLimits.MAX_ENTRY_BYTES
+    private const val INITIAL_BUFFER_BYTES: Int = 64 * 1024
+
     override fun inflate(compressed: ByteArray, expectedSize: Int): ByteArray {
+        if (expectedSize < 0 || expectedSize > MAX_INFLATE_BYTES) {
+            throw MmpkgException("Invalid or oversized compressed entry ($expectedSize bytes)")
+        }
         val inflater = Inflater(true)
         try {
             // nowrap streams may need one trailing byte to signal their end.
             inflater.setInput(compressed + 0.toByte())
-            val out = ByteArray(expectedSize)
+            var out = ByteArray(minOf(expectedSize, INITIAL_BUFFER_BYTES))
             var written = 0
             while (written < expectedSize) {
-                val count = inflater.inflate(out, written, expectedSize - written)
+                if (written == out.size) {
+                    out = out.copyOf(minOf(expectedSize, maxOf(out.size * 2, INITIAL_BUFFER_BYTES)))
+                }
+                val count = inflater.inflate(out, written, out.size - written)
                 if (count == 0 && (inflater.finished() || inflater.needsInput() || inflater.needsDictionary())) break
                 written += count
             }
             if (written != expectedSize) throw MmpkgException("Corrupt compressed data")
             if (!inflater.finished() && inflater.inflate(ByteArray(1)) > 0) throw MmpkgException("Compressed data is larger than declared")
-            return out
+            return if (out.size == expectedSize) out else out.copyOf(expectedSize)
         } finally {
             inflater.end()
         }

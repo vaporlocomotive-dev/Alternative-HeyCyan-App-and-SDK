@@ -91,8 +91,8 @@ class MentraGallerySync(
                     ?: throw IOException("The glasses hotspot did not turn on (${status.state})")
             }
             Log.i(TAG, "Glasses hotspot ${hotspot.ssid} at ${hotspot.localIp} (openedBySync=$openedHotspot)")
-            if (hotspot.ssid.isBlank() || hotspot.localIp.isBlank()) {
-                throw IOException("The glasses did not report their hotspot name or address")
+            if (hotspot.ssid.isBlank() || !com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isRfc1918PrivateIpv4(hotspot.localIp)) {
+                throw IOException("The glasses did not report a valid local hotspot address")
             }
 
             onState(MentraGallerySyncProgress("Joining ${hotspot.ssid}"))
@@ -262,8 +262,19 @@ class MentraGallerySync(
         planned: MentraPlannedFile,
         onProgress: suspend (MentraPlannedFile, Long, Long) -> Unit,
     ): File = withContext(Dispatchers.IO) {
+        if (!com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isSafeFilename(planned.localName)) {
+            throw IOException("Refused unsafe gallery filename")
+        }
         val expected = planned.item.sizeBytes
-        val output = File(temporaryDirectory, planned.localName).apply { delete() }
+        if (expected > MAX_MEDIA_FILE_BYTES) {
+            throw IOException("Media file ${planned.item.remoteFile} exceeds maximum size ($expected bytes)")
+        }
+        val canonicalDir = temporaryDirectory.canonicalFile
+        val output = File(canonicalDir, planned.localName).canonicalFile
+        if (output.parentFile != canonicalDir) {
+            throw IOException("Refused gallery output path outside staging directory")
+        }
+        output.delete()
         val request = Request.Builder()
             .url(MentraGalleryApi.downloadUrl(base, planned.item.remoteFile))
             .header("Accept", "*/*")
@@ -273,6 +284,10 @@ class MentraGallerySync(
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) throw IOException("HTTP ${response.code} for ${planned.item.remoteFile}")
                 val body = response.body ?: throw IOException("Empty response for ${planned.item.remoteFile}")
+                val contentLength = body.contentLength()
+                if (contentLength > MAX_MEDIA_FILE_BYTES) {
+                    throw IOException("Media file ${planned.item.remoteFile} exceeds maximum size ($contentLength bytes)")
+                }
                 var copied = 0L
                 var lastReportMs = 0L
                 body.byteStream().use { input ->
@@ -282,8 +297,11 @@ class MentraGallerySync(
                             coroutineContext.ensureActive()
                             val count = input.read(buffer)
                             if (count < 0) break
-                            target.write(buffer, 0, count)
                             copied += count
+                            if (copied > MAX_MEDIA_FILE_BYTES) {
+                                throw IOException("Media file ${planned.item.remoteFile} exceeded maximum size")
+                            }
+                            target.write(buffer, 0, count)
                             val now = SystemClock.elapsedRealtime()
                             if (now - lastReportMs >= PROGRESS_INTERVAL_MS) {
                                 lastReportMs = now
@@ -342,7 +360,8 @@ class MentraGallerySync(
         client.newCall(request).execute().use { response ->
             if (response.code == 404) return null
             if (!response.isSuccessful) throw IOException("HTTP ${response.code} for $url")
-            return response.body?.string() ?: throw IOException("Empty response for $url")
+            val body = response.body ?: throw IOException("Empty response for $url")
+            return readBoundedUtf8(body.byteStream(), MAX_API_RESPONSE_BYTES, url)
         }
     }
 
@@ -354,8 +373,25 @@ class MentraGallerySync(
             .build()
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("HTTP ${response.code} for $url")
-            return response.body?.string() ?: throw IOException("Empty response for $url")
+            val body = response.body ?: throw IOException("Empty response for $url")
+            return readBoundedUtf8(body.byteStream(), MAX_API_RESPONSE_BYTES, url)
         }
+    }
+
+    private fun readBoundedUtf8(input: java.io.InputStream, maxBytes: Int, url: String): String {
+        val out = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(16 * 1024)
+        input.use { stream ->
+            while (true) {
+                val read = stream.read(buffer)
+                if (read <= 0) break
+                if (out.size() + read > maxBytes) {
+                    throw IOException("Response exceeded $maxBytes bytes for $url")
+                }
+                out.write(buffer, 0, read)
+            }
+        }
+        return out.toByteArray().decodeToString()
     }
 
     companion object {
@@ -371,6 +407,8 @@ class MentraGallerySync(
         private const val MAX_MANIFEST_PAGES = 50
         private const val BUFFER_BYTES = 128 * 1024
         private const val PROGRESS_INTERVAL_MS = 250L
+        private const val MAX_API_RESPONSE_BYTES = 4 * 1024 * 1024
+        private const val MAX_MEDIA_FILE_BYTES = 2L * 1024L * 1024L * 1024L
         private val JSON = "application/json".toMediaType()
 
         /** The glasses stop the hotspot after ~120 s idle, so a stalled read fails well before. */
@@ -378,6 +416,8 @@ class MentraGallerySync(
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
     }
 }

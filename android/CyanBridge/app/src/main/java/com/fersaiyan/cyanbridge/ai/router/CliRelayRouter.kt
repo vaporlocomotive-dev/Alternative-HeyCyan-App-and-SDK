@@ -39,7 +39,11 @@ private class AndroidRelaySettings(private val context: Context) : RelaySettings
                 if (tag.isNotBlank()) put("Accept-Language", tag)
             }
             val serverToken = ProSubscriptionServerPrefs.getApiToken(context)
-            if (serverToken.isNotBlank()) put("Authorization", "Bearer $serverToken")
+            if (serverToken.isNotBlank() &&
+                com.fersaiyan.cyanbridge.shared.ai.OpenAiCompatible.isCredentialTransportAllowed(baseUrl)
+            ) {
+                put("Authorization", "Bearer $serverToken")
+            }
         }
 
     /** Replies stream (spoken answers start with their first sentence); older servers answer with JSON. */

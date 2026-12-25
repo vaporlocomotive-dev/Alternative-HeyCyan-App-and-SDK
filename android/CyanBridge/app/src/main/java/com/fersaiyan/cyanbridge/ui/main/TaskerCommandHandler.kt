@@ -12,16 +12,7 @@ internal class TaskerCommandHandler(
     private val controls: LegacyControlsHost,
 ) : MainScreenController(host) {
     fun handleTaskerCommand(startIntent: Intent?) {
-        if (startIntent == null) return
-
-        val isFromTaskerAction = startIntent.action == MainActivity.actionTaskerCommand(activity.packageName)
-        val command = startIntent.getStringExtra(MainActivity.EXTRA_TASKER_COMMAND)
-
-        if (!isFromTaskerAction && command.isNullOrBlank()) {
-            return
-        }
-
-        val normalizedCommand = command?.lowercase() ?: return
+        val normalizedCommand = TaskerCommandPolicy.extractValidatedCommand(startIntent, activity.packageName) ?: return
         val activeSession = GlassesSessionCoordinator.currentSession()
         if (activeSession != null) {
             Log.w(

@@ -1,7 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <external-path name="my_images" path="Android/data/com.fersaiyan.cyanbridge/files/DCIM" />
-    <external-files-path name="external_files" path="DCIM" />
-    <external-files-path name="root" path="." />
-    <cache-path name="cache" path="." />
+    <external-files-path name="external_files" path="DCIM/" />
+    <external-files-path name="debug_logs" path="debug-logs/" />
+    <external-files-path name="image_questions" path="image-questions/" />
+    <files-path name="debug_logs_internal" path="debug-logs/" />
+    <files-path name="image_questions_internal" path="image-questions/" />
+    <cache-path name="tasker_downloads" path="tasker-downloads/" />
+    <cache-path name="tasker_profiles" path="tasker/" />
+    <cache-path name="oral_lesion" path="oral_lesion/" />
+    <cache-path name="oral_lesion_export" path="oral_lesion_export/" />
 </paths>

@@ -56,7 +56,6 @@ on:
 
 permissions:
   contents: read
-  packages: read
 
 concurrency:
   group: jev-like-local-agent-${{ github.ref }}
@@ -65,7 +64,9 @@ concurrency:
 jobs:
   jev-decision:
     name: Jev-like JVM + local emulator
-    if: github.repository == 'vaporlocomotive-dev/Alternative-HeyCyan-App-and-SDK'
+    if: >-
+      github.repository == 'vaporlocomotive-dev/Alternative-HeyCyan-App-and-SDK' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: [self-hosted, linux, x64, homelab]
     timeout-minutes: 90
     env:
@@ -74,10 +75,11 @@ jobs:
       CYANBRIDGE_HIL_UNINSTALL_ON_SIGNATURE_MISMATCH: 'true'
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         env:
           GIT_LFS_SKIP_SMUDGE: '1'
         with:
+          persist-credentials: false
           submodules: recursive
           lfs: false
 
@@ -156,9 +158,11 @@ jobs:
 
       - name: Install branch build on local-PC emulator
         shell: bash
+        env:
+          EMULATOR_SERIAL: ${{ steps.emulator.outputs.serial }}
         run: |
           set -euo pipefail
-          serial='${{ steps.emulator.outputs.serial }}'
+          serial="$EMULATOR_SERIAL"
           adb="$HOME/Android/Sdk/platform-tools/adb"
           echo "[JEV_CI] pre-install device state:"
           "$adb" -s "$serial" get-state
@@ -182,9 +186,11 @@ jobs:
           fi
 
       - name: Run Jev-like emulator decision test
+        env:
+          EMULATOR_SERIAL: ${{ steps.emulator.outputs.serial }}
         run: >-
           bash tools/hil/run_instrumentation.sh
-          '${{ steps.emulator.outputs.serial }}'
+          "$EMULATOR_SERIAL"
           emulator
           com.fersaiyan.cyanbridge.hil.JevLikeDecisionEmulatorTest
 
@@ -210,11 +216,11 @@ jobs:
         env:
           CYANBRIDGE_HIL_SERIAL: ${{ steps.emulator.outputs.serial }}
           CYANBRIDGE_HIL_UPLOAD_VISUAL_DIAGNOSTICS: ${{ vars.CYANBRIDGE_HIL_UPLOAD_VISUAL_DIAGNOSTICS || 'false' }}
-        run: bash tools/hil/collect_diagnostics.sh '${{ steps.emulator.outputs.serial }}'
+        run: bash tools/hil/collect_diagnostics.sh "$CYANBRIDGE_HIL_SERIAL"
 
       - name: Upload Jev-like test output
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: jev-like-results-${{ github.sha }}
           path: |

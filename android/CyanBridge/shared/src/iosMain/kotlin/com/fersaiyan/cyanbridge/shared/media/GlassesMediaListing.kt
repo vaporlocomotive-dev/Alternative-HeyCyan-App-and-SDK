@@ -2,6 +2,7 @@ package com.fersaiyan.cyanbridge.shared.media
 
 import com.fersaiyan.cyanbridge.shared.glasses.AqcHotspotProtocol
 import com.fersaiyan.cyanbridge.shared.platform.platformElapsedRealtimeMillis
+import com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy
 import kotlinx.coroutines.delay
 
 /** A file the glasses list: its local [name] (last path segment) and where to download it. */
@@ -54,7 +55,14 @@ internal object GlassesMediaListing {
 
     /** `192.168.31.1` from `192.168.31.1`, `http://192.168.31.1/` or `http://192.168.31.1:80`. */
     fun host(glassesIpAddress: String): String =
-        glassesIpAddress.trim().removePrefix("http://").removePrefix("https://").substringBefore('/').removeSuffix(":80")
+        glassesIpAddress.trim()
+            .removePrefix("http://")
+            .removePrefix("https://")
+            .substringBefore('/')
+            .substringBefore('?')
+            .substringBefore('#')
+            .substringAfterLast('@')
+            .removeSuffix(":80")
 
     fun mediaConfigUrl(host: String): String = "http://$host/files/media.config"
 
@@ -110,8 +118,7 @@ internal object GlassesMediaListing {
             .filter(GlassesMediaTypes::isMedia)
             .map { name -> GlassesMediaEntry(name, heyCyanFileUrl(host, name)) }
 
-    private fun isSafeName(name: String): Boolean =
-        name.isNotEmpty() && name != "." && name != ".." && !name.contains('\\') && !name.contains("..")
+    private fun isSafeName(name: String): Boolean = UrlSecurityPolicy.isSafeFilename(name)
 }
 
 internal fun String.encodePathSegment(): String = buildString(length) {

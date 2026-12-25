@@ -43,7 +43,7 @@ internal object IosRelayPrepare {
         val now = platformElapsedRealtimeMillis()
         val apiToken = runCatching(token).getOrDefault("").trim()
         val base = baseUrl.trim().trimEnd('/')
-        if (apiToken.isBlank() || !(base.startsWith("https://") || base.startsWith("http://"))) return
+        if (apiToken.isBlank() || !com.fersaiyan.cyanbridge.shared.ai.OpenAiCompatible.isCredentialTransportAllowed(base)) return
         synchronized(lock) {
             val current = ticket
             if (current != null && current.expiresAtElapsedMs - now > REUSE_MIN_LEFT_MS) return

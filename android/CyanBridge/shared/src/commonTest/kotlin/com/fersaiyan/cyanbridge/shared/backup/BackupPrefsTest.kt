@@ -1,7 +1,10 @@
 package com.fersaiyan.cyanbridge.shared.backup
 
+import com.fersaiyan.cyanbridge.shared.prefs.AgentPrefs
 import com.fersaiyan.cyanbridge.shared.prefs.AllPrefs
 import com.fersaiyan.cyanbridge.shared.prefs.AppPrefs
+import com.fersaiyan.cyanbridge.shared.prefs.AssistantPrefs
+import com.fersaiyan.cyanbridge.shared.prefs.MediaPrefs
 import com.fersaiyan.cyanbridge.shared.prefs.PrefsFile
 import com.fersaiyan.cyanbridge.shared.prefs.ProPrefs
 import kotlin.test.Test
@@ -171,8 +174,20 @@ class BackupPrefsTest {
     @Test
     fun theRealRegistryMapsCleanly() {
         assertEquals(AllPrefs.files.size, AllPrefs.files.map { it.name }.toSet().size, "file names are unique")
-        assertTrue(AppPrefs.DeviceProfile.name in BackupPrefsMapper.PLATFORM_BOUND_FILES)
-        assertTrue(ProPrefs.Subscription.name in BackupPrefsMapper.PLATFORM_BOUND_FILES)
+        listOf(
+            AppPrefs.DeviceProfile,
+            AppPrefs.RelayServer,
+            AgentPrefs.LocalModelSettings,
+            AssistantPrefs.Provider,
+            AssistantPrefs.RemoteOpenAi,
+            ProPrefs.Subscription,
+            ProPrefs.Server,
+            ProPrefs.Donation,
+            MediaPrefs.ExternalImageAutomation,
+            MediaPrefs.TaskerImageProfile,
+        ).forEach { bound ->
+            assertTrue(bound.name in BackupPrefsMapper.PLATFORM_BOUND_FILES, "${bound.name} must stay device-bound")
+        }
         assertTrue(BackupPrefsMapper().export(FakeStore()).isEmpty())
     }
 }

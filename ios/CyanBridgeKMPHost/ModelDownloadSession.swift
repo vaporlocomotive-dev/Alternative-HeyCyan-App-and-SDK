@@ -56,6 +56,26 @@ final class ModelDownloadSession: NSObject, ModelDownloadBridge, URLSessionDownl
         /// The `.part` path, relative to the app's home directory when inside it (the container path can change).
         var part: String
         var url: String
+        /// Persisted so a background relaunch after termination never writes resume data for authenticated downloads.
+        var authenticated: Bool
+
+        init(part: String, url: String, authenticated: Bool) {
+            self.part = part
+            self.url = url
+            self.authenticated = authenticated
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case part, url, authenticated
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            part = try container.decode(String.self, forKey: .part)
+            url = try container.decode(String.self, forKey: .url)
+            // Fail closed for pre-upgrade records that lacked this field so resume plists never leak tokens.
+            authenticated = try container.decodeIfPresent(Bool.self, forKey: .authenticated) ?? true
+        }
     }
 
     private struct Outcome: Codable {
@@ -90,6 +110,7 @@ final class ModelDownloadSession: NSObject, ModelDownloadBridge, URLSessionDownl
     private var userCancelled: Set<String> = []
     private var fromResumeData: Set<String> = []
     private var saved: Set<String> = []
+    private var refused: Set<String> = []
     private var lastProgress: [String: (received: Int64, expected: Int64)] = [:]
     private var lastProgressSent: [String: TimeInterval] = [:]
 
@@ -102,9 +123,13 @@ final class ModelDownloadSession: NSObject, ModelDownloadBridge, URLSessionDownl
     // MARK: - ModelDownloadBridge
 
     func start(modelId: String, url: String, authorization: String, partPath: String) -> Bool {
-        guard let remote = URL(string: url) else { return false }
+        guard UrlSecurityPolicy.shared.isPublicHttpsUrl(rawUrl: url),
+              let remote = URL(string: url),
+              Self.isInsideHomeDirectory(partPath)
+        else { return false }
         let session = activate()
-        let resumeData = takeResumeData(modelId: modelId, url: url)
+        let resumeData = authorization.isEmpty ? takeResumeData(modelId: modelId, url: url) : nil
+        if !authorization.isEmpty { deleteResumeData(modelId: modelId) }
         let task: URLSessionDownloadTask
         if let resumeData {
             task = session.downloadTask(withResumeData: resumeData)
@@ -113,11 +138,12 @@ final class ModelDownloadSession: NSObject, ModelDownloadBridge, URLSessionDownl
         }
         task.taskDescription = modelId
         locked {
-            records[modelId] = Record(part: Self.storable(partPath), url: url)
+            records[modelId] = Record(part: Self.storable(partPath), url: url, authenticated: !authorization.isEmpty)
             outcomes[modelId] = nil
             authorizations[modelId] = authorization
             userCancelled.remove(modelId)
             saved.remove(modelId)
+            refused.remove(modelId)
             lastProgress[modelId] = nil
             lastProgressSent[modelId] = nil
             if resumeData != nil { fromResumeData.insert(modelId) } else { fromResumeData.remove(modelId) }
@@ -193,12 +219,53 @@ final class ModelDownloadSession: NSObject, ModelDownloadBridge, URLSessionDownl
         }
     }
 
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        let fromUrl = response.url?.absoluteString
+        let toUrl = request.url?.absoluteString
+        guard UrlSecurityPolicy.shared.isSafeRedirectTarget(fromUrl: fromUrl, toUrl: toUrl, allowCrossOriginHttps: true) else {
+            if let modelId = task.taskDescription {
+                locked { _ = refused.insert(modelId) }
+                downloadLog("refused redirect to non-public or non-HTTPS URL for \(modelId)")
+            }
+            completionHandler(nil)
+            return
+        }
+        if UrlSecurityPolicy.shared.isSameOrigin(fromUrl: fromUrl, toUrl: toUrl) {
+            completionHandler(request)
+            return
+        }
+        var sanitized = request
+        if let headers = request.allHTTPHeaderFields {
+            for key in headers.keys where UrlSecurityPolicy.shared.isSensitiveHeaderName(name: key) {
+                sanitized.setValue(nil, forHTTPHeaderField: key)
+            }
+        }
+        completionHandler(sanitized)
+    }
+
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         guard let modelId = downloadTask.taskDescription, let record = locked({ records[modelId] }) else { return }
-        let status = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 0
+        let httpResponse = downloadTask.response as? HTTPURLResponse
+        let status = httpResponse?.statusCode ?? 0
+        // Refuse any response that downgraded away from HTTPS or redirected to a local/private host.
+        guard let finalUrl = httpResponse?.url?.absoluteString,
+              UrlSecurityPolicy.shared.isPublicHttpsUrl(rawUrl: finalUrl)
+        else {
+            locked { _ = refused.insert(modelId) }
+            downloadLog("refused non-public or non-HTTPS final response for \(modelId)")
+            return
+        }
         // An error page (401, 404...) is not a model: drop it; didCompleteWithError reports the status.
         guard (200...299).contains(status) else { return }
-        let part = URL(fileURLWithPath: Self.resolve(record.part))
+        let resolvedPath = Self.resolve(record.part)
+        guard Self.isInsideHomeDirectory(resolvedPath) else { return }
+        let part = URL(fileURLWithPath: resolvedPath)
         let manager = FileManager.default
         do {
             try manager.createDirectory(at: part.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -216,9 +283,21 @@ final class ModelDownloadSession: NSObject, ModelDownloadBridge, URLSessionDownl
         var message = ""
         var interrupted = false
         if let error = error as NSError? {
-            let cancelledByUser = locked { userCancelled.contains(modelId) }
+            let (cancelledByUser, recordAuthenticated, hasMemoryAuth, recordUrl): (Bool, Bool, Bool, String?) = locked {
+                (
+                    userCancelled.contains(modelId),
+                    records[modelId]?.authenticated ?? false,
+                    !(authorizations[modelId]?.isEmpty ?? true),
+                    records[modelId]?.url
+                )
+            }
+            let hasRequestAuth = task.originalRequest?.value(forHTTPHeaderField: "Authorization") != nil
+                || task.currentRequest?.value(forHTTPHeaderField: "Authorization") != nil
+            let hasAuthorization = recordAuthenticated || hasMemoryAuth || hasRequestAuth
             let resumeData = error.userInfo[NSURLSessionDownloadTaskResumeData] as? Data
-            if !cancelledByUser, let resumeData, let url = locked({ records[modelId]?.url }) {
+            // Do not write resume data to disk when an Authorization header was used: URLSession
+            // embeds the serialized URLRequest (and its Bearer token) inside resume data plists.
+            if !cancelledByUser, !hasAuthorization, let resumeData, let url = recordUrl {
                 saveResumeData(resumeData, modelId: modelId, url: url)
             }
             let cancelled = error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled
@@ -235,7 +314,10 @@ final class ModelDownloadSession: NSObject, ModelDownloadBridge, URLSessionDownl
             }
             downloadLog("\(modelId) ended: \(error.localizedDescription) (\(error.domain) \(error.code))")
         }
-        let wasSaved = locked { saved.contains(modelId) }
+        let (wasSaved, wasRefused) = locked { (saved.contains(modelId), refused.contains(modelId)) }
+        if wasRefused && message.isEmpty {
+            message = "Refused unsafe redirect or non-HTTPS response"
+        }
         if error == nil && wasSaved { deleteResumeData(modelId: modelId) }
         finish(modelId: modelId, outcome: Outcome(status: status, error: message, saved: wasSaved, interrupted: interrupted))
     }
@@ -294,6 +376,7 @@ final class ModelDownloadSession: NSObject, ModelDownloadBridge, URLSessionDownl
             userCancelled.remove(modelId)
             fromResumeData.remove(modelId)
             saved.remove(modelId)
+            refused.remove(modelId)
             lastProgress[modelId] = nil
             lastProgressSent[modelId] = nil
             if listener == nil { outcomes[modelId] = outcome }
@@ -355,6 +438,14 @@ final class ModelDownloadSession: NSObject, ModelDownloadBridge, URLSessionDownl
         stored.hasPrefix("~/") ? NSHomeDirectory() + String(stored.dropFirst()) : stored
     }
 
+    private static func isInsideHomeDirectory(_ path: String) -> Bool {
+        let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+            .standardizedFileURL.resolvingSymlinksInPath().path
+        let target = URL(fileURLWithPath: path)
+            .standardizedFileURL.resolvingSymlinksInPath().path
+        return target.hasPrefix(home + "/")
+    }
+
     // MARK: - Resume data (Library/Caches/model-download-resume)
 
     private static var resumeDirectory: URL {
@@ -369,8 +460,15 @@ final class ModelDownloadSession: NSObject, ModelDownloadBridge, URLSessionDownl
 
     private func saveResumeData(_ data: Data, modelId: String, url: String) {
         do {
-            try FileManager.default.createDirectory(at: Self.resumeDirectory, withIntermediateDirectories: true)
-            try JSONEncoder().encode(ResumeFile(url: url, data: data)).write(to: Self.resumeFile(modelId), options: .atomic)
+            try FileManager.default.createDirectory(
+                at: Self.resumeDirectory,
+                withIntermediateDirectories: true,
+                attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
+            )
+            try JSONEncoder().encode(ResumeFile(url: url, data: data)).write(
+                to: Self.resumeFile(modelId),
+                options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+            )
         } catch {
             downloadLog("could not keep the resume data of \(modelId): \(error.localizedDescription)")
         }

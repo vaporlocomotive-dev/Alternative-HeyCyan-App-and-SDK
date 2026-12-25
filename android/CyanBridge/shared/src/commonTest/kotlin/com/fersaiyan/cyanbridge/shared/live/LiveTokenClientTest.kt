@@ -183,6 +183,15 @@ class LiveTokenClientTest {
             LiveTokenResponses.parse(JsonObject(Json.parseToJsonElement(issued).jsonObject - "token"), requestedMode = "free")
         }
         assertEquals("Live token response is missing token", missing.message)
+
+        val cleartextWs = assertFailsWith<IllegalStateException> {
+            val bad = JsonObject(
+                Json.parseToJsonElement(issued).jsonObject +
+                    ("websocket_url" to kotlinx.serialization.json.JsonPrimitive("ws://evil.example/ws?access_token=t1")),
+            )
+            LiveTokenResponses.parse(bad, requestedMode = "free")
+        }
+        assertTrue(cleartextWs.message.orEmpty().contains("insecure websocket_url"))
     }
 
     @Test

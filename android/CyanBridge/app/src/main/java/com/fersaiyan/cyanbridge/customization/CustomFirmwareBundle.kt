@@ -83,6 +83,7 @@ object CustomFirmwareBundleReader {
     const val FORMAT = "cyanbridge-custom-firmware"
     const val MANIFEST = "manifest.json"
     private const val MAX_TOTAL_BYTES = 96L * 1024 * 1024
+    internal const val MAX_ZIP_ENTRIES = 64
     private val json = Json { ignoreUnknownKeys = true }
 
     fun read(fileName: String, bytes: ByteArray): CustomFirmwareBundle {
@@ -122,11 +123,15 @@ object CustomFirmwareBundleReader {
         val entries = mutableMapOf<String, ByteArray>()
         var total = 0L
         ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
+            var entryCount = 0
             while (true) {
                 val entry = zip.nextEntry ?: break
+                entryCount++
+                require(entryCount <= MAX_ZIP_ENTRIES) { "The firmware zip has too many entries" }
                 if (entry.isDirectory) continue
                 val name = entry.name
                 require(!name.contains("..") && !name.startsWith("/") && !name.contains('\\')) { "Unsafe file name in the firmware zip: $name" }
+                require(name !in entries) { "Duplicate entry in the firmware zip: $name" }
                 val out = ByteArrayOutputStream()
                 val buffer = ByteArray(64 * 1024)
                 while (true) {

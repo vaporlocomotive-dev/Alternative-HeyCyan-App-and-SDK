@@ -55,7 +55,9 @@ import kotlinx.coroutines.withContext
 object VersionUpdateChecker {
 
     private const val CHECK_INTERVAL_HOURS = 6
+    private const val MAX_VERSION_RESPONSE_BYTES = 128 * 1024
     private const val PLAY_STORE_FALLBACK_URL = "https://play.google.com/store/apps/details?id=com.fersaiyan.cyanbridge"
+    private val PACKAGE_ID_REGEX = Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$")
 
     fun checkForUpdates(context: Context) {
         val lastCheck = AppPrefs.VersionCheck.lastCheckTime[context]
@@ -70,33 +72,41 @@ object VersionUpdateChecker {
 
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val relayUrl = AiProviderPrefs.getRelayBaseUrl(context)
+                val relayUrl = AiProviderPrefs.getRelayBaseUrl(context).trim().trimEnd('/')
+                if (!com.fersaiyan.cyanbridge.shared.ai.OpenAiCompatible.isCredentialTransportAllowed(relayUrl)) {
+                    return@launch
+                }
                 val url = java.net.URL("$relayUrl/version/latest?lang=${updateLanguage(context)}")
                 val connection = url.openConnection() as java.net.HttpURLConnection
-                connection.requestMethod = "GET"
-                connection.connectTimeout = 5000
-                connection.readTimeout = 5000
+                try {
+                    connection.instanceFollowRedirects = false
+                    connection.requestMethod = "GET"
+                    connection.connectTimeout = 5000
+                    connection.readTimeout = 5000
 
-                if (connection.responseCode == 200) {
-                    val response = connection.inputStream.bufferedReader().readText()
-                    val json = org.json.JSONObject(response)
-                    val latestVersion = json.optString("version", "")
-                    val downloadUrl = json.optString("download_url", "")
-                    val playStoreUrl = json.optString("play_store_url", "").ifBlank {
-                        json.optString("playStoreUrl", "")
-                    }.ifBlank { downloadUrl }
-                    val githubUrl = json.optString("github_url", "").ifBlank {
-                        json.optString("githubUrl", "")
-                    }
-                    val highlights = parseHighlights(json)
+                    if (connection.responseCode == 200) {
+                        val response = readBoundedUtf8(connection.inputStream, MAX_VERSION_RESPONSE_BYTES)
+                            ?: return@launch
+                        val json = org.json.JSONObject(response)
+                        val latestVersion = json.optString("version", "")
+                        val downloadUrl = safeExternalUpdateUrl(json.optString("download_url", ""))
+                        val playStoreUrl = safeExternalUpdateUrl(
+                            json.optString("play_store_url", "").ifBlank { json.optString("playStoreUrl", "") },
+                        ).ifBlank { downloadUrl }
+                        val githubUrl = safeExternalUpdateUrl(
+                            json.optString("github_url", "").ifBlank { json.optString("githubUrl", "") },
+                        )
+                        val highlights = parseHighlights(json)
 
-                    withContext(Dispatchers.Main) {
-                        if (latestVersion.isNotBlank()) {
-                            checkAndShowUpdateDialog(context, latestVersion, playStoreUrl, githubUrl, highlights)
+                        withContext(Dispatchers.Main) {
+                            if (latestVersion.isNotBlank()) {
+                                checkAndShowUpdateDialog(context, latestVersion, playStoreUrl, githubUrl, highlights)
+                            }
                         }
                     }
+                } finally {
+                    connection.disconnect()
                 }
-                connection.disconnect()
             } catch (e: Exception) {
                 // Silently fail - version check is not critical
             }
@@ -193,8 +203,8 @@ object VersionUpdateChecker {
                             },
                             onDownload = {
                                 try {
-                                    val url = githubUrl.ifBlank {
-                                        playStoreUrl.ifBlank {
+                                    val url = safeExternalUpdateUrl(githubUrl).ifBlank {
+                                        safeExternalUpdateUrl(playStoreUrl).ifBlank {
                                             "https://github.com/FerSaiyan/Alternative-HeyCyan-App-and-SDK/releases"
                                         }
                                     }
@@ -221,17 +231,39 @@ object VersionUpdateChecker {
         dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
     }
 
+    internal fun safeExternalUpdateUrl(rawUrl: String): String {
+        val candidate = rawUrl.trim()
+        return if (com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isHttpsUrl(candidate)) candidate else ""
+    }
+
+    internal fun marketUriForPlayStoreUrl(rawUrl: String): String? {
+        val httpsUrl = safeExternalUpdateUrl(rawUrl).ifBlank { return null }
+        val parsed = runCatching { Uri.parse(httpsUrl) }.getOrNull() ?: return null
+        if (!parsed.host.equals("play.google.com", ignoreCase = true)) return null
+        if (parsed.path != "/store/apps/details") return null
+        val id = parsed.getQueryParameter("id")?.trim() ?: "com.fersaiyan.cyanbridge"
+        if (!PACKAGE_ID_REGEX.matches(id)) return null
+        return "market://details?id=$id"
+    }
+
+    private fun readBoundedUtf8(input: java.io.InputStream, maxBytes: Int): String? {
+        val out = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(8 * 1024)
+        input.use { stream ->
+            while (true) {
+                val read = stream.read(buffer)
+                if (read <= 0) break
+                if (out.size() + read > maxBytes) return null
+                out.write(buffer, 0, read)
+            }
+        }
+        return out.toByteArray().decodeToString()
+    }
+
     private fun openPlayStore(context: Context, url: String) {
         // Prefer the Play Store app via market://, fall back to https.
-        val httpsUrl = if (url.startsWith("http")) url else PLAY_STORE_FALLBACK_URL
-        val marketUrl = when {
-            httpsUrl.contains("play.google.com/store/apps/details") -> {
-                val id = Uri.parse(httpsUrl).getQueryParameter("id") ?: "com.fersaiyan.cyanbridge"
-                "market://details?id=$id"
-            }
-            httpsUrl.startsWith("market://") -> httpsUrl
-            else -> null
-        }
+        val httpsUrl = safeExternalUpdateUrl(url).ifBlank { PLAY_STORE_FALLBACK_URL }
+        val marketUrl = marketUriForPlayStoreUrl(httpsUrl)
         // Try market:// first, then https://
         if (marketUrl != null) {
             try {
