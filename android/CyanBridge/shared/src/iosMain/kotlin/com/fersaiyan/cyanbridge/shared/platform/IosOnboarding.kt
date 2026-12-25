@@ -107,9 +107,13 @@ internal object IosOnboardingPermissions {
         }
     }
 
-    fun openSettings() = openUrl(UIApplicationOpenSettingsURLString)
+    fun openSettings() {
+        val target = NSURL.URLWithString(UIApplicationOpenSettingsURLString) ?: return
+        UIApplication.sharedApplication.openURL(target, options = emptyMap<Any?, Any?>(), completionHandler = null)
+    }
 
     fun openUrl(url: String) {
+        if (!com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isHttpOrHttpsUrl(url)) return
         val target = NSURL.URLWithString(url) ?: return
         UIApplication.sharedApplication.openURL(target, options = emptyMap<Any?, Any?>(), completionHandler = null)
     }

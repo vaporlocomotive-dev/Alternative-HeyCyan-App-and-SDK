@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.util.Log
+import com.fersaiyan.cyanbridge.localagent.tasker.TaskerBroadcastSenderPolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -19,6 +20,10 @@ import kotlinx.coroutines.launch
 class AutoDiaryTaskerCaptureReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         if (intent?.action != ACTION_CAPTURE) return
+        if (!TaskerBroadcastSenderPolicy.isAllowedSender(this, context)) {
+            Log.w(TAG, "Rejected AutoDiary capture broadcast from untrusted sender")
+            return
+        }
 
         val appContext = context.applicationContext
         if (!AutoDiaryService.isEnabled(appContext)) {
@@ -28,6 +33,14 @@ class AutoDiaryTaskerCaptureReceiver : BroadcastReceiver() {
         }
 
         val payload = intent.getStringExtra(EXTRA_PAYLOAD)?.takeIf { it.isNotBlank() } ?: return
+        if (!TaskerBroadcastSenderPolicy.isAcceptableJsonPayload(payload)) {
+            Log.w(TAG, "Rejected AutoDiary capture broadcast with invalid or oversized payload (${payload.length} chars)")
+            return
+        }
+        if (!TaskerBroadcastSenderPolicy.allowRateLimited(ACTION_CAPTURE, MIN_CAPTURE_INTERVAL_MS)) {
+            Log.w(TAG, "Rate-limited AutoDiary capture broadcast")
+            return
+        }
         val pending = goAsync()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
@@ -47,6 +60,7 @@ class AutoDiaryTaskerCaptureReceiver : BroadcastReceiver() {
 
     companion object {
         private const val TAG = "AutoDiaryTaskerRx"
+        private const val MIN_CAPTURE_INTERVAL_MS = 2_000L
         const val ACTION_CAPTURE = "com.fersaiyan.cyanbridge.TASKER_AUTO_DIARY_CAPTURE"
         const val EXTRA_PAYLOAD = "payload"
     }

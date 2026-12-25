@@ -158,25 +158,35 @@ class AndroidProAccountPlatform(context: Context) : ProAccountPlatform {
         )
         val callbackUrl = SubscriptionCheckoutPolicy.createVerifiedCallbackUrl(callbackResult)
 
-        val conn = URL("${relayBaseUrl()}/api/donate").openConnection() as HttpURLConnection
-        conn.requestMethod = "POST"
-        conn.connectTimeout = 15000
-        conn.readTimeout = 20000
-        conn.setRequestProperty("Content-Type", "application/json")
-        conn.setRequestProperty("Accept", "application/json")
-        conn.doOutput = true
-        val requestBody = JSONObject()
-            .put("email", email)
-            .put("amount", amount.toIntOrNull() ?: 5)
-            .put("return_url", callbackUrl)
-            .put("api_token", apiToken)
-            .toString()
-        conn.outputStream.write(requestBody.toByteArray())
+        val donateUrl = "${relayBaseUrl()}/api/donate"
+        require(com.fersaiyan.cyanbridge.shared.ai.OpenAiCompatible.isCredentialTransportAllowed(donateUrl)) {
+            "Donation setup requires a secure relay URL."
+        }
+        val conn = URL(donateUrl).openConnection() as HttpURLConnection
+        val code: Int
+        val body: String
+        try {
+            conn.instanceFollowRedirects = false
+            conn.requestMethod = "POST"
+            conn.connectTimeout = 15000
+            conn.readTimeout = 20000
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.setRequestProperty("Accept", "application/json")
+            conn.doOutput = true
+            val requestBody = JSONObject()
+                .put("email", email)
+                .put("amount", amount.toIntOrNull() ?: 5)
+                .put("return_url", callbackUrl)
+                .put("api_token", apiToken)
+                .toString()
+            conn.outputStream.use { it.write(requestBody.toByteArray()) }
 
-        val code = conn.responseCode
-        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-        val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-        conn.disconnect()
+            code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+        } finally {
+            conn.disconnect()
+        }
 
         if (code !in 200..299) {
             val msg = runCatching { JSONObject(body).optString("message") }.getOrDefault("HTTP $code")
@@ -189,19 +199,34 @@ class AndroidProAccountPlatform(context: Context) : ProAccountPlatform {
         if (invoiceUrl.isBlank() || statusUrl.isBlank()) {
             throw IllegalStateException("Donation setup did not return checkout links.")
         }
+        if (!com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isPublicHttpsUrl(invoiceUrl) ||
+            !com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isPublicHttpsUrl(statusUrl)
+        ) {
+            throw IllegalStateException("Donation setup returned an insecure checkout link.")
+        }
         PendingDonationPrefs.save(context, PendingDonationPrefs.PendingDonation(invoiceUrl, statusUrl, amount))
         return ProDonation(invoiceUrl, statusUrl, amount)
     }
 
     override fun checkDonation(donation: ProDonation): ProDonationStatus {
+        require(com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isPublicHttpsUrl(donation.statusUrl)) {
+            "Donation status link must be a public HTTPS URL."
+        }
         val conn = URL(donation.statusUrl).openConnection() as HttpURLConnection
-        conn.requestMethod = "GET"
-        conn.connectTimeout = 15000
-        conn.readTimeout = 20000
-        conn.setRequestProperty("Accept", "application/json")
-        val code = conn.responseCode
-        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-        val json = JSONObject(stream?.bufferedReader()?.use { it.readText() }.orEmpty().ifBlank { "{}" })
+        val code: Int
+        val json: JSONObject
+        try {
+            conn.instanceFollowRedirects = false
+            conn.requestMethod = "GET"
+            conn.connectTimeout = 15000
+            conn.readTimeout = 20000
+            conn.setRequestProperty("Accept", "application/json")
+            code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            json = JSONObject(stream?.bufferedReader()?.use { it.readText() }.orEmpty().ifBlank { "{}" })
+        } finally {
+            conn.disconnect()
+        }
         if (code !in 200..299) {
             throw IllegalStateException(json.optString("message", "Unable to verify donation yet."))
         }

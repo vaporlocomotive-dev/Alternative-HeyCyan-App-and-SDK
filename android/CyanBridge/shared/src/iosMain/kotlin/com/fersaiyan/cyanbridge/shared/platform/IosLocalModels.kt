@@ -3,6 +3,7 @@ package com.fersaiyan.cyanbridge.shared.platform
 import com.fersaiyan.cyanbridge.shared.transcription.IosParakeet
 import com.fersaiyan.cyanbridge.shared.ui.dialog.AppDialogs
 import com.fersaiyan.cyanbridge.shared.ui.dialog.AppDialogAction
+import com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy
 import com.fersaiyan.cyanbridge.shared.settings.LocalizedPromptDefaults
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -951,7 +952,7 @@ object IosLocalModels {
             val results = found.getOrNull().orEmpty().sortedBy { !IosDeviceCapability.assess(it).supported }
             PlatformLogger.i(
                 TAG,
-                "Search \"$trimmed\": ${found.exceptionOrNull()?.message ?: results.joinToString { "${it.displayName} ${formatSize(it.sizeBytes)}" }}",
+                "Search (queryChars=${trimmed.length}): ${found.exceptionOrNull()?.message ?: results.joinToString { "${it.displayName} ${formatSize(it.sizeBytes)}" }}",
             )
             val status = found.exceptionOrNull()?.let { getString(Res.string.i18n_ios_models_search_failed, it.message.toString()) }
                 ?: if (results.isEmpty()) {
@@ -1419,8 +1420,10 @@ object IosLocalModels {
 
     private fun startDownload(entry: LocalModelCatalogEntry, token: String) {
         val source = entry.sourceUrl ?: return
+        if (!UrlSecurityPolicy.isPublicHttpsUrl(source)) return
+        if (!UrlSecurityPolicy.isSafeFilename(entry.expectedFilename)) return
         val url = NSURL.URLWithString(source) ?: return
-        val authorization = if (token.isNotBlank() && url.host?.endsWith("huggingface.co") == true) "Bearer ${token.trim()}" else ""
+        val authorization = if (token.isNotBlank() && UrlSecurityPolicy.isHuggingFaceHttpsUrl(source)) "Bearer ${token.trim()}" else ""
         // Android 2.6.0 checks size, format and checksum before the model counts as installed: the download goes to a
         // .part file first, and only a checked file gets the model's name.
         val partial = "${pathOf(entry.expectedFilename)}.part"
@@ -1455,7 +1458,7 @@ object IosLocalModels {
     private fun startForegroundDownload(entry: LocalModelCatalogEntry, url: NSURL, authorization: String, partial: String) {
         val request = NSMutableURLRequest(uRL = url)
         if (authorization.isNotEmpty()) request.setValue(authorization, forHTTPHeaderField = "Authorization")
-        val task = NSURLSession.sharedSession.downloadTaskWithRequest(request) { location, response, error ->
+        val task = HttpsCdnDownloadSession.session.downloadTaskWithRequest(request) { location, response, error ->
             // The temporary file disappears when this handler returns, so move it here.
             val status = (response as? NSHTTPURLResponse)?.statusCode?.toInt() ?: 0
             val failure: TransferFailure? = when {
@@ -1558,7 +1561,7 @@ object IosLocalModels {
             pickerDelegate = null
             val source = url ?: return@ModelPickerDelegate
             val name = source.lastPathComponent ?: return@ModelPickerDelegate
-            if (!isModelFile(name)) {
+            if (!UrlSecurityPolicy.isSafeFilename(name) || !isModelFile(name)) {
                 NSFileManager.defaultManager.removeItemAtURL(source, null)
                 refreshUi { getString(Res.string.i18n_ios_models_not_a_model, name) }
                 return@ModelPickerDelegate

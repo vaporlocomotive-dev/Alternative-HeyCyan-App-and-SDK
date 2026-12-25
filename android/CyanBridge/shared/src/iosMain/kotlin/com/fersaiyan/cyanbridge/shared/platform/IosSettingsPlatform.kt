@@ -224,12 +224,16 @@ class IosSettingsPlatform(
     }
 
     override suspend fun sendDebugReport(report: DiagnosticReport): Result<String> = runCatching {
+        val targetUrl = "$relayBaseUrl/logs/submit"
+        require(com.fersaiyan.cyanbridge.shared.ai.OpenAiCompatible.isCredentialTransportAllowed(targetUrl)) {
+            "Refusing to send debug logs over an insecure relay URL"
+        }
         val token = IosProAccountCredentials.apiToken
         val headers = buildMap {
             put("Content-Type", "application/json; charset=utf-8")
             if (token.isNotBlank()) put("Authorization", "Bearer $token")
         }
-        val response = PlatformHttpClient().post("$relayBaseUrl/logs/submit", report.serialized, headers)
+        val response = PlatformHttpClient().post(targetUrl, report.serialized, headers)
         check(response.isSuccessful) { "HTTP ${response.statusCode}: ${response.body.take(200)}" }
         runCatching { Json.parseToJsonElement(response.body).jsonObject["log_id"]?.jsonPrimitive?.content }
             .getOrNull()?.takeIf { it.isNotBlank() } ?: "submitted"

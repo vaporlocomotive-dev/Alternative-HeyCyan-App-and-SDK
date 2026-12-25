@@ -5,6 +5,7 @@ import android.net.Uri
 import android.util.Log
 import com.fersaiyan.cyanbridge.agent.ProSubscriptionServerPrefs
 import com.fersaiyan.cyanbridge.shared.glasses.OtaFirmwareSource
+import com.fersaiyan.cyanbridge.shared.platform.readCappedText
 import com.fersaiyan.cyanbridge.shared.prefs.AppPrefs
 import com.fersaiyan.cyanbridge.shared.prefs.get
 import org.json.JSONObject
@@ -69,11 +70,9 @@ data class InstalledFirmwareVersions(
 
 internal fun isSha256Hex(value: String): Boolean = value.matches(Regex("[a-fA-F0-9]{64}"))
 
-/** A bare file name from the server: no path separators, nothing that resolves elsewhere. */
+/** A bare file name from the server: no path separators, dot segments, control chars, or traversal. */
 internal fun isSafeFirmwareFilename(filename: String): Boolean =
-    filename.isNotBlank() &&
-        !filename.contains('/') &&
-        !filename.contains('\\') &&
+    com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isSafeFilename(filename) &&
         File(filename).name == filename
 
 internal fun firmwareSha256Hex(file: File): String {
@@ -107,6 +106,30 @@ internal fun firmwarePatchUnavailableMessage(
     return message
         .trim()
         .ifBlank { DEFAULT_PATCH_UNAVAILABLE_MESSAGE }
+}
+
+internal fun isAllowedFirmwareDownloadUrl(
+    url: String?,
+    debugBuild: Boolean = com.fersaiyan.cyanbridge.BuildConfig.DEBUG,
+): Boolean =
+    com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isPublicHttpsUrl(url) ||
+        (url != null && allowsDebugLocalHttp(url, debugBuild))
+
+internal fun isAllowedFirmwareRedirect(
+    fromUrl: String,
+    toUrl: String?,
+    debugBuild: Boolean = com.fersaiyan.cyanbridge.BuildConfig.DEBUG,
+): Boolean {
+    if (toUrl == null) return false
+    if (com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isSafeRedirectTarget(
+            fromUrl = fromUrl,
+            toUrl = toUrl,
+            allowCrossOriginHttps = true,
+        )
+    ) {
+        return true
+    }
+    return allowsDebugLocalHttp(fromUrl, debugBuild) && allowsDebugLocalHttp(toUrl, debugBuild)
 }
 
 /**
@@ -236,7 +259,7 @@ class FirmwareClient(
             Log.e(TAG, "[2/5] FAIL: No API token available. User not signed in.")
             return FirmwareResult.Error("No API token available. Please sign in to your CyanBridge account.")
         }
-        Log.i(TAG, "[2/5] API token present (email: ${accountEmail.ifBlank { "(none)" }})")
+        Log.i(TAG, "[2/5] API token present (accountConfigured=${accountEmail.isNotBlank()})")
 
         // The source picker requires a local acknowledgement before this method is
         // reached. Record the corresponding versioned server acknowledgement before
@@ -515,10 +538,8 @@ class FirmwareClient(
         }
     }
 
-    private fun isHttpsRelayUrl(url: String): Boolean {
-        val uri = Uri.parse(url)
-        return uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank()
-    }
+    private fun isHttpsRelayUrl(url: String): Boolean =
+        com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isHttpsUrl(url)
 
     private fun gateOrError(statusCode: Int, body: String, fallback: String): FirmwareResult {
         val json = runCatching { JSONObject(body) }.getOrDefault(JSONObject())
@@ -562,34 +583,59 @@ class FirmwareClient(
                 return null
             }
 
-            val url = URL(downloadUrl)
-            if (!url.protocol.equals("https", ignoreCase = true) && !allowsDebugLocalHttp(downloadUrl)) {
-                Log.e(TAG, "Refusing non-HTTPS firmware URL")
+            var currentUrl = downloadUrl
+            if (!isAllowedFirmwareDownloadUrl(currentUrl)) {
+                Log.e(TAG, "Refusing unsafe or non-HTTPS firmware URL")
                 return null
             }
             Log.d(TAG, "Opening HTTPS connection to firmware storage...")
-            val conn = (url.openConnection() as? HttpURLConnection) ?: run {
-                Log.e(TAG, "Firmware URL is not an HTTP(S) URL")
-                return null
-            }
-            connection = conn
-            conn.requestMethod = "GET"
-            conn.connectTimeout = 30_000
-            conn.readTimeout = 300_000 // 5 min for large files
-            conn.instanceFollowRedirects = true
+            var redirects = 0
+            lateinit var conn: HttpURLConnection
+            var responseCode: Int
+            while (true) {
+                val parsedUrl = URL(currentUrl)
+                val nextConn = (parsedUrl.openConnection() as? HttpURLConnection) ?: run {
+                    Log.e(TAG, "Firmware URL is not an HTTP(S) URL")
+                    return null
+                }
+                connection = nextConn
+                nextConn.requestMethod = "GET"
+                nextConn.connectTimeout = 30_000
+                nextConn.readTimeout = 300_000 // 5 min for large files
+                nextConn.instanceFollowRedirects = false
 
-            Log.d(TAG, "Waiting for response...")
-            val responseCode = conn.responseCode
-            Log.d(TAG, "Response code: $responseCode")
+                Log.d(TAG, "Waiting for response...")
+                val code = nextConn.responseCode
+                Log.d(TAG, "Response code: $code")
+                if (code !in REDIRECT_STATUSES) {
+                    conn = nextConn
+                    responseCode = code
+                    break
+                }
+                val location = nextConn.getHeaderField("Location")
+                nextConn.disconnect()
+                connection = null
+                if (location.isNullOrBlank() || redirects >= MAX_FIRMWARE_REDIRECTS) {
+                    Log.e(TAG, "Refusing firmware download redirect (hops=$redirects)")
+                    return null
+                }
+                val resolvedNext = runCatching { URL(parsedUrl, location).toString() }.getOrNull()
+                if (!isAllowedFirmwareRedirect(currentUrl, resolvedNext)) {
+                    Log.e(TAG, "Refusing unsafe firmware redirect target")
+                    return null
+                }
+                currentUrl = resolvedNext!!
+                redirects++
+            }
 
             if (responseCode != HttpURLConnection.HTTP_OK) {
                 Log.e(TAG, "Firmware download failed: HTTP $responseCode")
-                val errorBody = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: "(no body)"
+                val errorBody = conn.errorStream.let(::readCappedText).ifEmpty { "(no body)" }.take(300)
                 Log.e(TAG, "Error body: ${errorBody.take(300)}")
                 return null
             }
-            if (!conn.url.protocol.equals("https", ignoreCase = true) && !allowsDebugLocalHttp(conn.url.toString())) {
-                Log.e(TAG, "Refusing firmware redirect to non-HTTPS URL")
+            if (!isAllowedFirmwareDownloadUrl(currentUrl)) {
+                Log.e(TAG, "Refusing firmware download from unsafe final URL")
                 return null
             }
 
@@ -611,8 +657,12 @@ class FirmwareClient(
                         val read = input.read(buf)
                         if (read == -1) break
                         if (read == 0) continue
-                        output.write(buf, 0, read)
                         totalRead += read
+                        if (totalRead > expectedSizeBytes) {
+                            Log.e(TAG, "Firmware download exceeded expected size ($expectedSizeBytes bytes); aborting")
+                            return null
+                        }
+                        output.write(buf, 0, read)
 
                         // Log progress every 2 seconds
                         val now = System.currentTimeMillis()
@@ -738,7 +788,7 @@ class FirmwareClient(
 
             val statusCode = conn.responseCode
             val stream = if (statusCode in 200..299) conn.inputStream else conn.errorStream
-            HttpResponse(statusCode, stream?.bufferedReader()?.use { it.readText() } ?: "")
+            HttpResponse(statusCode, readCappedText(stream))
         } finally {
             conn.disconnect()
         }
@@ -761,7 +811,7 @@ class FirmwareClient(
             Log.d(TAG, "HTTP response: $statusCode")
 
             val stream = if (statusCode in 200..299) conn.inputStream else conn.errorStream
-            val body = stream?.bufferedReader()?.use { it.readText() } ?: ""
+            val body = readCappedText(stream)
             Log.d(TAG, "Response body length: ${body.length} bytes")
 
             HttpResponse(statusCode, body)
@@ -773,5 +823,7 @@ class FirmwareClient(
     companion object {
         private const val TAG = "FirmwareClient"
         private const val MAX_SERVER_FIRMWARE_SIZE_BYTES = 50L * 1024L * 1024L
+        private const val MAX_FIRMWARE_REDIRECTS = 5
+        private val REDIRECT_STATUSES = setOf(301, 302, 303, 307, 308)
     }
 }

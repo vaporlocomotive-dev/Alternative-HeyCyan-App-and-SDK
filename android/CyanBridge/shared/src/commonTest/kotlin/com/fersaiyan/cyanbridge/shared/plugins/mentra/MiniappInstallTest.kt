@@ -128,5 +128,21 @@ class MiniappInstallTest {
         assertEquals("https://apps.mentraglass.com/package/com.mentra.captions", MiniappStoreCatalog.listingWebUrl("com.mentra.captions"))
         // The first-party fallback folders pass the same URL rule as a pasted URL.
         MiniappStoreCatalog.firstPartyListings().forEach { MiniappSource.parseFolderUrl(it.url) }
+
+        // Local/IP store URLs and icon URLs are rejected to prevent SSRF in MiniappInstaller.
+        val ssrfPage = MiniappStoreCatalog.parsePage(
+            """
+            {"miniapps":[
+              {"url":"https://127.0.0.1/app/","packageName":"com.example.loopback","name":"loopback"},
+              {"url":"https://localhost/app/","packageName":"com.example.local","name":"local"},
+              {"url":"https://192.168.1.5/app/","packageName":"com.example.lan","name":"lan"},
+              {"url":"https://miniapps.dev.mentraglass.com/com.mentra.ok/","packageName":"com.mentra.ok","name":"ok","iconUrl":"https://169.254.169.254/latest/meta-data/"},
+              {"url":"https://miniapps.dev.mentraglass.com/com.mentra.ok2/","packageName":"com.mentra.ok2","name":"ok2","iconUrl":"https://cdn.mentraglass.com/icon.png"}
+            ],"nextCursor":null}
+            """.trimIndent(),
+        )
+        assertEquals(2, ssrfPage.apps.size)
+        assertEquals(null, ssrfPage.apps[0].iconUrl)
+        assertEquals("https://cdn.mentraglass.com/icon.png", ssrfPage.apps[1].iconUrl)
     }
 }

@@ -11,6 +11,7 @@ import java.security.MessageDigest
 /** HTTP for [EyevueOfficialFirmware]: the anonymous version check and the verified download. */
 internal object EyevueOfficialClient {
     private const val MAX_IMAGE_BYTES = 8L * 1024 * 1024
+    private const val MAX_CHECK_RESPONSE_BYTES = 256 * 1024
 
     /** The newer BLE firmware the vendor offers for [modelCode] at [version], or null when up to date. */
     fun check(modelCode: String, version: String): EyevueOtaOffer? {
@@ -20,6 +21,7 @@ internal object EyevueOfficialClient {
                 ?: throw IllegalArgumentException("The glasses reported an unexpected model or version ($modelCode $version).")
             val conn = URL(url).openConnection() as HttpURLConnection
             try {
+                conn.instanceFollowRedirects = false
                 conn.connectTimeout = 15_000
                 conn.readTimeout = 20_000
                 conn.setRequestProperty("Accept", "application/json")
@@ -28,7 +30,7 @@ internal object EyevueOfficialClient {
                     lastError = IOException("HTTP $status from ${URL(host).host}")
                     continue
                 }
-                val body = conn.inputStream.use { it.readBytes().decodeToString() }
+                val body = readBoundedUtf8(conn.inputStream, MAX_CHECK_RESPONSE_BYTES)
                 return EyevueOfficialFirmware.parseOffer(body, modelCode, version)
             } catch (error: IOException) {
                 lastError = error
@@ -87,4 +89,18 @@ internal object EyevueOfficialClient {
     }
 
     private fun ByteArray.toHex() = joinToString("") { "%02x".format(it) }
+
+    private fun readBoundedUtf8(input: java.io.InputStream, maxBytes: Int): String {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(8 * 1024)
+        input.use { stream ->
+            while (true) {
+                val n = stream.read(buffer)
+                if (n < 0) break
+                if (out.size() + n > maxBytes) throw IOException("The EyeVue update response is unexpectedly large.")
+                out.write(buffer, 0, n)
+            }
+        }
+        return out.toByteArray().decodeToString()
+    }
 }

@@ -471,11 +471,8 @@ internal class IosGlassesGuideRepository(
             return hash.toString(16).padStart(16, '0') + "." + extension
         }
 
-        fun isAllowedAssetUrl(url: String): Boolean {
-            if (!url.startsWith("https://", ignoreCase = true)) return false
-            val host = url.substringAfter("://").substringBefore('/').substringBefore('?')
-            return host.isNotBlank()
-        }
+        fun isAllowedAssetUrl(url: String): Boolean =
+            com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isPublicHttpsUrl(url)
 
         private fun encodeQuery(value: String): String = buildString {
             value.encodeToByteArray().forEach { byte ->

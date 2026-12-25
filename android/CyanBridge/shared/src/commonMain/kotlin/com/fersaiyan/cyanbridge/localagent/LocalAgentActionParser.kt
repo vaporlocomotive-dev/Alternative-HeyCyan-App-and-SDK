@@ -11,9 +11,21 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 object LocalAgentActionParser {
+    const val MAX_ACTION_JSON_CHARS = 64 * 1024
+    const val MAX_ACTIONS_PER_BATCH = 32
+    const val MAX_WAIT_MS = 60_000L
+    const val MAX_TEXT_CHARS = 2_000
+    const val MAX_SHORT_LABEL_CHARS = 256
+    const val MAX_APP_NAME_CHARS = 128
+    const val MAX_PHONE_NUMBER_CHARS = 32
+    const val MAX_EMAIL_ADDRESS_CHARS = 254
+    const val MAX_EMAIL_SUBJECT_CHARS = 256
+    const val MAX_EMAIL_BODY_CHARS = 8_000
+
+    private val PHONE_NUMBER_PATTERN = Regex("^[0-9+\\-()\\s*#,;]{1,32}$")
 
     fun parseList(json: String?): List<LocalAgentAction> {
-        if (json.isNullOrBlank()) return emptyList()
+        if (json.isNullOrBlank() || json.length > MAX_ACTION_JSON_CHARS) return emptyList()
 
         val trimmed = json.trim()
         return try {
@@ -28,8 +40,10 @@ object LocalAgentActionParser {
     }
 
     private fun parseArray(arr: JsonArray): List<LocalAgentAction> {
-        val out = ArrayList<LocalAgentAction>(arr.size)
-        for (v in arr) {
+        val cap = minOf(arr.size, MAX_ACTIONS_PER_BATCH)
+        val out = ArrayList<LocalAgentAction>(cap)
+        for (i in 0 until cap) {
+            val v = arr[i]
             val obj = when {
                 v is JsonObject -> v
                 v is JsonPrimitive && v.isString -> runCatching { parseJsonObject(v.content) }.getOrNull()
@@ -41,14 +55,22 @@ object LocalAgentActionParser {
         return out
     }
 
+    private fun stripControlChars(raw: String, allowNewlines: Boolean = false): String = buildString(raw.length) {
+        for (ch in raw) {
+            if (ch == '\t' || (allowNewlines && ch == '\n') || (ch.code >= 0x20 && ch.code != 0x7F)) {
+                append(ch)
+            }
+        }
+    }
+
     private fun parseOne(obj: JsonObject): LocalAgentAction? {
         val type = obj.optString("type", "").trim().lowercase()
         return when (type) {
-            "sleep", "wait" -> LocalAgentAction.Wait(ms = obj.optLong("ms", 0L).coerceAtLeast(0L))
+            "sleep", "wait" -> LocalAgentAction.Wait(ms = obj.optLong("ms", 0L).coerceIn(0L, MAX_WAIT_MS))
             "global_back", "back" -> LocalAgentAction.GlobalBack
             "global_home", "home" -> LocalAgentAction.GlobalHome
             "click_text" -> {
-                val text = obj.optString("text", "")
+                val text = stripControlChars(obj.optString("text", "")).take(MAX_SHORT_LABEL_CHARS)
                 if (text.isBlank()) null else LocalAgentAction.ClickText(text)
             }
             "click_coord", "click_at" -> {
@@ -65,8 +87,8 @@ object LocalAgentActionParser {
                 }
             }
             "type_text" -> {
-                val text = obj.optString("text", "")
-                val hint = obj.optString("hint", "").trim().ifBlank { null }
+                val text = stripControlChars(obj.optString("text", ""), allowNewlines = true).take(MAX_TEXT_CHARS)
+                val hint = stripControlChars(obj.optString("hint", "")).trim().take(MAX_SHORT_LABEL_CHARS).ifBlank { null }
                 if (text.isBlank()) null else LocalAgentAction.TypeText(text, hint)
             }
             "press_enter", "enter", "submit" -> LocalAgentAction.PressEnter
@@ -78,11 +100,15 @@ object LocalAgentActionParser {
                 }
             }
             "open_app" -> {
-                val appName = obj.optString("app_name", "")
-                if (appName.isBlank()) null else LocalAgentAction.OpenApp(appName)
+                val appName = stripControlChars(obj.optString("app_name", "")).trim().take(MAX_APP_NAME_CHARS)
+                if (appName.isBlank() || '/' in appName || '\\' in appName || ".." in appName) null
+                else LocalAgentAction.OpenApp(appName)
             }
             "finish", "done" -> {
-                val message = obj.optString("message", "").trim().ifBlank { null }
+                val message = stripControlChars(obj.optString("message", ""), allowNewlines = true)
+                    .trim()
+                    .take(MAX_TEXT_CHARS)
+                    .ifBlank { null }
                 LocalAgentAction.Finish(message)
             }
             "swipe" -> {
@@ -115,12 +141,15 @@ object LocalAgentActionParser {
             "open_recents", "recents" -> LocalAgentAction.OpenRecents
             "make_call", "call" -> {
                 val number = obj.optString("number", "").trim()
-                if (number.isBlank()) null else LocalAgentAction.MakeCall(number)
+                if (number.length !in 1..MAX_PHONE_NUMBER_CHARS || !PHONE_NUMBER_PATTERN.matches(number)) null
+                else LocalAgentAction.MakeCall(number)
             }
             "send_sms", "sms" -> {
                 val number = obj.optString("number", "").trim()
-                val message = obj.optString("message", "").trim()
-                if (number.isBlank() || message.isBlank()) null
+                val message = stripControlChars(obj.optString("message", ""), allowNewlines = true)
+                    .trim()
+                    .take(MAX_TEXT_CHARS)
+                if (number.length !in 1..MAX_PHONE_NUMBER_CHARS || !PHONE_NUMBER_PATTERN.matches(number) || message.isBlank()) null
                 else LocalAgentAction.SendSms(number, message)
             }
             "set_alarm", "alarm" -> {
@@ -130,7 +159,7 @@ object LocalAgentActionParser {
                 else LocalAgentAction.SetAlarm(
                     hour = hour,
                     minute = minute,
-                    label = obj.optString("label", "").trim().ifBlank { null },
+                    label = stripControlChars(obj.optString("label", "")).trim().take(MAX_SHORT_LABEL_CHARS).ifBlank { null },
                 )
             }
             "open_contacts", "contacts" -> LocalAgentAction.OpenContacts
@@ -139,11 +168,15 @@ object LocalAgentActionParser {
             "toggle_flashlight" -> LocalAgentAction.ToggleFlashlight
             "send_email", "email" -> {
                 val to = obj.optString("to", "").trim()
-                if (to.isBlank()) null else LocalAgentAction.SendEmail(
-                    to = to,
-                    subject = obj.optString("subject", ""),
-                    body = obj.optString("body", ""),
-                )
+                if (to.isBlank() || to.length > MAX_EMAIL_ADDRESS_CHARS || to.any { it.isWhitespace() || it.code < 0x20 || it.code == 0x7F }) {
+                    null
+                } else {
+                    LocalAgentAction.SendEmail(
+                        to = to,
+                        subject = stripControlChars(obj.optString("subject", "")).take(MAX_EMAIL_SUBJECT_CHARS),
+                        body = stripControlChars(obj.optString("body", ""), allowNewlines = true).take(MAX_EMAIL_BODY_CHARS),
+                    )
+                }
             }
             "read_screen_aloud", "read_screen", "speak_screen" -> LocalAgentAction.ReadScreenAloud
             else -> null
