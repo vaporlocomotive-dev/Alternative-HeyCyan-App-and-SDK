@@ -6,6 +6,7 @@ import com.fersaiyan.cyanbridge.shared.platform.platformLanguageTag
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -315,6 +316,26 @@ class GlassesAssistant(
         }
     }
 
+    /**
+     * Ends the running question: its listening, its model request and its speech, then the microphone route and the
+     * glasses' AI state, as after silence. The next question waits for that cleanup. Harmless when nothing runs.
+     */
+    fun stop() {
+        dropPendingImageQuestion()
+        voice.stopSpeaking()
+        val running = questionJob?.takeIf { it.isActive } ?: return
+        output.status("Stopped")
+        // Undispatched and not cancellable: a question asked right now still waits for all of it.
+        questionJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            withContext(NonCancellable) {
+                running.cancelAndJoin()
+                voice.stopSpeaking()
+                voice.releaseAudio()
+                glassesHooks().onNoQuestion()
+            }
+        }
+    }
+
     private fun startQuestion(block: suspend () -> Unit) {
         val previous = questionJob
         questionJob = scope.launch {
@@ -416,7 +437,7 @@ class GlassesAssistant(
             val currentQuestion = question
             val reply = speakAnswer { onToken -> brain.answerImage(image, currentQuestion, onToken) }
             deliverAnswer("📷 $question", reply, photo = image.takeIf { round == 0 })
-            if (reply.isFailure || !followUps()) return
+            if (reply.isFailure || !followUps() || round >= SpokenFollowUps.MAX_IN_A_ROW) return
             // Android's offerFollowUp: a follow-up about the same photo, after the beep and "Anything else?".
             events.emit("follow-up", "listening ${settings.followUpListeningMs} ms (photo)")
             output.status("Listening for a follow-up…")
@@ -461,8 +482,9 @@ class GlassesAssistant(
             return
         }
         var current: String = question
+        var followUpsHeard = 0
         while (true) {
-            if (!answerTranscript(current) || !followUps()) return
+            if (!answerTranscript(current) || !followUps() || followUpsHeard++ >= SpokenFollowUps.MAX_IN_A_ROW) return
             // The follow-up window: one beep (the listening tone, or the glasses opening their microphone), no "Hey Cyan".
             events.emit("follow-up", "listening ${settings.followUpListeningMs} ms")
             output.status("Listening for a follow-up…")

@@ -17,6 +17,7 @@ object GlassesManagerGating {
         MENTRA_DISPLAY_CONTROLS,
         EYEVUE_CONTROLS,
         TUNEBUDS_CONTROLS,
+        MOYOUNG_CONTROLS,
         CAPTURE_SETTINGS,
         AI_WAKE_WORD_ROUTING,
         ADVANCED_CONTROLS,
@@ -60,6 +61,7 @@ object GlassesManagerGating {
             GlassesControlPanel.MEIZU_MYVU -> visible.add(Action.MEIZU_MYVU_CONTROLS)
             GlassesControlPanel.MEMOMIND -> visible.add(Action.MEMOMIND_CONTROLS)
             GlassesControlPanel.MENTRA_DISPLAY -> visible.add(Action.MENTRA_DISPLAY_CONTROLS)
+            GlassesControlPanel.MOYOUNG -> visible.add(Action.MOYOUNG_CONTROLS)
             GlassesControlPanel.NONE -> Unit
         }
         capabilityActions.forEach { (capability, action) ->
@@ -116,7 +118,8 @@ object GlassesManagerGating {
         GlassesDashboardAction.StartSync,
         GlassesDashboardAction.StopSync -> GlassesCapability.MEDIA_SYNC
         GlassesDashboardAction.StartLivePreview,
-        GlassesDashboardAction.StopLivePreview -> GlassesCapability.LIVE_PREVIEW
+        GlassesDashboardAction.StopLivePreview,
+        is GlassesDashboardAction.SetLiveVideoQuality -> GlassesCapability.LIVE_PREVIEW
         GlassesDashboardAction.OpenLiveBroadcast -> GlassesCapability.LIVE_BROADCAST
         GlassesDashboardAction.RequestBattery -> GlassesCapability.BATTERY_STATUS
         GlassesDashboardAction.RequestVersion -> GlassesCapability.DEVICE_INFO
@@ -144,6 +147,7 @@ object GlassesManagerGating {
         GlassesDashboardAction.Scan,
         GlassesDashboardAction.Reconnect,
         GlassesDashboardAction.Disconnect,
+        GlassesDashboardAction.PairGlassesAudio,
         is GlassesDashboardAction.SelectMeetingTimer,
         GlassesDashboardAction.StartMeetingCapture,
         GlassesDashboardAction.StopMeetingCapture,

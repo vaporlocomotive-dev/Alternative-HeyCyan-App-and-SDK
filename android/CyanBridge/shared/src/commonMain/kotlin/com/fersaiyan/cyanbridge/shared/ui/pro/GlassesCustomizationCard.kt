@@ -50,6 +50,7 @@ import org.jetbrains.compose.resources.stringResource
 @OptIn(ExperimentalResourceApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun GlassesCustomizationCard(state: GlassesCustomizationUiState, actions: GlassesCustomizationActions) {
+    if (state.riskNotice) CustomFirmwareRiskDialog(onAccept = actions::acceptRisk, onDismiss = actions::dismissRisk)
     ExpandableSectionCard(
         title = stringResource(Res.string.customization_title),
         subtitle = stringResource(Res.string.customization_subtitle),
@@ -276,6 +277,14 @@ private fun BuildsAndInstall(state: GlassesCustomizationUiState, actions: Glasse
                 }
             }
         }
+    }
+    if (!state.installsHere) {
+        Text(
+            stringResource(Res.string.ios_ota_custom_on_android),
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.testTag("customization_install_on_android"),
+        )
+        return
     }
     Text(stringResource(Res.string.customization_install_hint), style = MaterialTheme.typography.bodySmall)
     OutlinedButton(

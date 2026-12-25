@@ -104,9 +104,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.fersaiyan.cyanbridge.shared.glasses.GlassesAssistantMode
+import com.fersaiyan.cyanbridge.shared.glasses.GlassesAudioPairing
 import com.fersaiyan.cyanbridge.shared.glasses.AiWakeWordRoute
 import com.fersaiyan.cyanbridge.shared.glasses.GlassesDashboardAction
 import com.fersaiyan.cyanbridge.shared.glasses.GlassesDashboardUiState
+import com.fersaiyan.cyanbridge.shared.glasses.GlassesUpdateBatteryUiState
+import com.fersaiyan.cyanbridge.shared.glasses.GlassesUpdateUiState
+import com.fersaiyan.cyanbridge.shared.glasses.FamilyFirmwareCommand
+import com.fersaiyan.cyanbridge.shared.glasses.updateCard
 import com.fersaiyan.cyanbridge.shared.localmodels.ModelSetupStripUiState
 import com.fersaiyan.cyanbridge.shared.glasses.FirmwarePatchRequestUiState
 import com.fersaiyan.cyanbridge.shared.plugins.NativePluginShortcutAction
@@ -122,6 +127,7 @@ import com.fersaiyan.cyanbridge.shared.glasses.MemoMindPanelCommand
 import com.fersaiyan.cyanbridge.shared.glasses.MemoMindUiState
 import com.fersaiyan.cyanbridge.shared.glasses.MentraDisplayPanelCommand
 import com.fersaiyan.cyanbridge.shared.glasses.MentraDisplayUiState
+import com.fersaiyan.cyanbridge.shared.glasses.OtaChips
 import com.fersaiyan.cyanbridge.shared.glasses.OtaFirmwareSource
 import com.fersaiyan.cyanbridge.shared.glasses.OtaSectionUiState
 import com.fersaiyan.cyanbridge.shared.glasses.WifiAdbDebugUiState
@@ -131,6 +137,8 @@ import com.fersaiyan.cyanbridge.shared.ui.components.ConnectedChoiceButton
 import com.fersaiyan.cyanbridge.shared.ui.components.ConnectedChoiceRow
 import com.fersaiyan.cyanbridge.shared.ui.components.CyanBridgeTransferProgress
 import com.fersaiyan.cyanbridge.shared.ui.localizedOtaSourceDescription
+import com.fersaiyan.cyanbridge.shared.ui.localizedOtaChipsDescription
+import com.fersaiyan.cyanbridge.shared.ui.localizedOtaChipsLabel
 import com.fersaiyan.cyanbridge.shared.ui.localizedOtaSourceLabel
 import com.fersaiyan.cyanbridge.shared.ui.localizedOtaTargetLabel
 import com.fersaiyan.cyanbridge.shared.ui.theme.LocalReducedMotion
@@ -147,6 +155,12 @@ fun GlassesDashboardScreen(
     modelSetup: ModelSetupStripUiState? = null,
     onModelSetupRetry: () -> Unit = {},
     onModelSetupDismiss: () -> Unit = {},
+    /** A HeyCyan update (GlassesUpdateHub); the other families' comes from [state]. */
+    glassesUpdate: GlassesUpdateUiState? = null,
+    onGlassesUpdateDismiss: () -> Unit = {},
+    /** A found update that waits for the glasses battery. */
+    glassesUpdateBattery: GlassesUpdateBatteryUiState? = null,
+    onGlassesUpdateLater: () -> Unit = {},
 ) {
     var showWifiAdbConfirmation by remember { mutableStateOf(false) }
     var wifiAdbRiskAcknowledged by remember { mutableStateOf(false) }
@@ -209,10 +223,10 @@ fun GlassesDashboardScreen(
                 showOtaFirmwareSourcePicker = false
                 otaFirmwareRiskAcknowledged = false
             },
-            onSourceSelected = { source ->
+            onSelected = { source, chips ->
                 showOtaFirmwareSourcePicker = false
                 otaFirmwareRiskAcknowledged = false
-                onAction(GlassesDashboardAction.RequestOtaFirmware(source))
+                onAction(GlassesDashboardAction.RequestOtaFirmware(source, chips))
             },
         )
     }
@@ -232,34 +246,10 @@ fun GlassesDashboardScreen(
     }
 
     if (state.showTransportPermissionDialog) {
-        AlertDialog(
-            onDismissRequest = { onAction(GlassesDashboardAction.DismissTransportPermissionDialog) },
-            icon = { Icon(Icons.Outlined.WarningAmber, contentDescription = null) },
-            title = { Text(stringResource(Res.string.dashboard_transport_permission_title)) },
-            text = {
-                Text(
-                    stringResource(
-                        Res.string.dashboard_transport_permission_body,
-                        state.transportPermissionFeature ?: stringResource(Res.string.dashboard_transport_permission_feature_default),
-                    ),
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = { onAction(GlassesDashboardAction.RequestTransportPermission) },
-                    modifier = Modifier.heightIn(min = 48.dp).testTag("transport_permission_confirm"),
-                    shapes = ButtonDefaults.shapes(),
-                ) { Text(stringResource(Res.string.dashboard_transport_permission_confirm)) }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { onAction(GlassesDashboardAction.DismissTransportPermissionDialog) },
-                    modifier = Modifier.heightIn(min = 48.dp).testTag("transport_permission_dismiss"),
-                    shapes = ButtonDefaults.shapes(),
-                ) { Text(stringResource(Res.string.action_cancel)) }
-            },
-            shape = MaterialTheme.shapes.extraLarge,
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        TransportPermissionDialog(
+            feature = state.transportPermissionFeature,
+            onGrant = { onAction(GlassesDashboardAction.RequestTransportPermission) },
+            onDismiss = { onAction(GlassesDashboardAction.DismissTransportPermissionDialog) },
         )
     }
 
@@ -285,6 +275,27 @@ fun GlassesDashboardScreen(
                 }
             }
             item { StatusCard(state) }
+            state.audioPairing?.let { pairing ->
+                item(key = "audio_pairing") {
+                    AudioPairingCard(pairing, onPair = { onAction(GlassesDashboardAction.PairGlassesAudio) })
+                }
+            }
+            val update = glassesUpdate ?: state.familyOta?.updateCard()
+            if (update != null) {
+                item(key = "glasses_update") {
+                    GlassesUpdateCard(
+                        state = update,
+                        onCancel = { onAction(GlassesDashboardAction.CancelOta) },
+                        onDismiss = {
+                            if (glassesUpdate != null) onGlassesUpdateDismiss()
+                            else onAction(GlassesDashboardAction.FamilyFirmware(FamilyFirmwareCommand.DISMISS))
+                        },
+                    )
+                }
+            }
+            glassesUpdateBattery?.takeIf { update?.step?.isRunning != true }?.let { waiting ->
+                item(key = "glasses_update_battery") { GlassesUpdateBatteryCard(waiting, onLater = onGlassesUpdateLater) }
+            }
             modelSetup?.let { setup ->
                 item(key = "model_setup") {
                     ModelSetupCard(state = setup, onRetry = onModelSetupRetry, onDismiss = onModelSetupDismiss)
@@ -339,6 +350,10 @@ fun GlassesDashboardScreen(
             }
             if (state.showHeyCyanControls || state.showEyevueControls || state.showTuneBudsControls) {
                 item { CoreGlassesControls(state, onAction, liveVideoSlot) }
+            }
+            if (state.showSdkCameraControls) {
+                item { GlassesAssistantControls(state, onAction) }
+                item { SdkCameraControls(state, onAction) }
             }
             if (state.showMetaRaybanControls) {
                 item { MetaRaybanControls(state.metaRayban, onAction) }
@@ -620,6 +635,40 @@ private fun MeetingBanner(label: String, onStop: () -> Unit) {
 }
 
 @Composable
+private fun AudioPairingCard(pairing: GlassesAudioPairing, onPair: () -> Unit) {
+    Surface(
+        modifier = Modifier.fillMaxWidth().testTag("dashboard_audio_pairing"),
+        color = MaterialTheme.colorScheme.tertiaryContainer,
+        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+        shape = MaterialTheme.shapes.extraLarge,
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(audioPairingText(pairing), style = MaterialTheme.typography.bodyLarge)
+            if (pairing == GlassesAudioPairing.PAIR_IN_APP) {
+                ActionButton(
+                    label = stringResource(Res.string.audio_pairing_button),
+                    onClick = onPair,
+                    style = ActionButtonStyle.Primary,
+                    modifier = Modifier.fillMaxWidth().testTag("dashboard_audio_pair_button"),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun audioPairingText(pairing: GlassesAudioPairing): String = stringResource(
+    when (pairing) {
+        GlassesAudioPairing.PAIR_IN_APP -> Res.string.audio_pairing_needed
+        GlassesAudioPairing.PAIRING -> Res.string.audio_pairing_running
+        GlassesAudioPairing.PAIR_IN_SETTINGS -> Res.string.a11y_audio_missing
+    },
+)
+
+@Composable
 private fun StatusCard(state: GlassesDashboardUiState) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -872,7 +921,7 @@ private fun CoreGlassesControls(
                 modifier = Modifier.fillMaxWidth(),
             )
         }
-        if (state.showHeyCyanControls && state.controlsGuideAvailable) {
+        if (state.controlsGuideAvailable && (state.showHeyCyanControls || state.showEyevueControls || state.showTuneBudsControls)) {
             ActionButton(
                 label = stringResource(Res.string.dashboard_controls_guide),
                 onClick = { onAction(GlassesDashboardAction.OpenControlsGuide) },
@@ -907,7 +956,7 @@ private fun CoreGlassesControls(
                         text = state.livePreview.detail,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
+                        maxLines = state.livePreview.detailMaxLines,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -936,6 +985,9 @@ private fun CoreGlassesControls(
             } else if (state.livePreview.isPlaying) {
                 state.livePreview.inlineVideo?.Content()
             }
+            state.livePreview.quality?.let { quality ->
+                LiveStreamQualityCard(quality, onSelect = { onAction(GlassesDashboardAction.SetLiveVideoQuality(it)) })
+            }
             state.livePreview.broadcastLabel?.let { label ->
                 ActionButton(
                     label = label,
@@ -943,6 +995,41 @@ private fun CoreGlassesControls(
                     modifier = Modifier.fillMaxWidth().testTag("live_broadcast"),
                 )
             }
+        }
+    }
+}
+
+/** Photo, video, media count and sync of glasses behind an SDK (MoYoung; on iOS Mentra Live too), without audio files. */
+@Composable
+private fun SdkCameraControls(
+    state: GlassesDashboardUiState,
+    onAction: (GlassesDashboardAction) -> Unit,
+) {
+    Column(
+        modifier = Modifier.testTag("sdk_camera_controls"),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        SectionTitle(stringResource(Res.string.dashboard_media_controls))
+        ActionRow(
+            primaryLabel = stringResource(Res.string.dashboard_photo),
+            onPrimary = { onAction(GlassesDashboardAction.CapturePhoto) },
+            secondaryLabel = stringResource(if (state.isVideoRecording) Res.string.dashboard_stop else Res.string.dashboard_video),
+            onSecondary = { onAction(GlassesDashboardAction.ToggleVideo) },
+        )
+        if (state.showMediaCount) {
+            ActionButton(
+                label = stringResource(Res.string.dashboard_count),
+                onClick = { onAction(GlassesDashboardAction.RequestMediaCount) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        if (state.showMediaSync) {
+            ActionButton(
+                label = stringResource(Res.string.dashboard_sync_wifi),
+                onClick = { onAction(GlassesDashboardAction.StartSync) },
+                style = ActionButtonStyle.Primary,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 }
@@ -961,19 +1048,26 @@ private fun MediaControls(
         ActionRow(
             primaryLabel = stringResource(Res.string.dashboard_photo),
             onPrimary = { onAction(GlassesDashboardAction.CapturePhoto) },
-            secondaryLabel = if (state.showTuneBudsControls && state.isVideoRecording) {
+            secondaryLabel = if (state.isVideoRecording) {
                 stringResource(Res.string.dashboard_stop)
             } else {
                 stringResource(Res.string.dashboard_video)
             },
             onSecondary = { onAction(GlassesDashboardAction.ToggleVideo) },
         )
-        ActionRow(
-            primaryLabel = if (state.showTuneBudsControls && state.isAudioRecording) {
-                stringResource(Res.string.dashboard_stop)
-            } else {
-                stringResource(Res.string.dashboard_audio)
-            },
+        val audioLabel = if (state.isAudioRecording) {
+            stringResource(Res.string.dashboard_stop)
+        } else {
+            stringResource(Res.string.dashboard_audio)
+        }
+        if (!state.showMediaCount) {
+            ActionButton(
+                label = audioLabel,
+                onClick = { onAction(GlassesDashboardAction.StartAudioRecording) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        } else ActionRow(
+            primaryLabel = audioLabel,
             onPrimary = { onAction(GlassesDashboardAction.StartAudioRecording) },
             secondaryLabel = stringResource(Res.string.dashboard_count),
             onSecondary = { onAction(GlassesDashboardAction.RequestMediaCount) },
@@ -1331,6 +1425,13 @@ private fun MetaRaybanControls(
             style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.testTag("meta_rayban_registration_status"),
         )
+        state.photoToGalleryLabel?.takeIf { state.registrationPhase == MetaRegistrationPhase.REGISTERED }?.let { label ->
+            ActionButton(
+                label = label,
+                onClick = { onAction(GlassesDashboardAction.MetaCapturePhoto) },
+                modifier = Modifier.fillMaxWidth().testTag("meta_photo_to_gallery"),
+            )
+        }
         Text(
             text = stringResource(Res.string.dashboard_meta_hint),
             style = MaterialTheme.typography.bodySmall,
@@ -1516,7 +1617,8 @@ private fun MentraDisplayControls(
             onSecondary = { panel(MentraDisplayPanelCommand.CLEAR_DISPLAY) },
             secondaryEnabled = state.canSend,
         )
-        ActionButton(
+        // Blank on iOS, which keeps other apps' notifications from apps.
+        if (state.labels.forwardNotificationsOff.isNotBlank()) ActionButton(
             label = if (state.forwardingNotifications) state.labels.forwardNotificationsOn else state.labels.forwardNotificationsOff,
             onClick = { panel(MentraDisplayPanelCommand.TOGGLE_NOTIFICATION_FORWARDING) },
             enabled = state.canSend,
@@ -1557,7 +1659,15 @@ private fun AdvancedControls(
                     secondaryLabel = stringResource(Res.string.dashboard_version),
                     onSecondary = { onAction(GlassesDashboardAction.RequestVersion) },
                 )
-                if (state.showAdvancedDeviceVolume) {
+                if (!state.showSyncTime) {
+                    if (state.showAdvancedDeviceVolume) {
+                        ActionButton(
+                            label = stringResource(Res.string.dashboard_volume),
+                            onClick = { onAction(GlassesDashboardAction.RequestVolume) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                } else if (state.showAdvancedDeviceVolume) {
                     ActionRow(
                         primaryLabel = stringResource(Res.string.dashboard_sync_time),
                         onPrimary = { onAction(GlassesDashboardAction.SyncTime) },
@@ -1796,7 +1906,7 @@ private fun OtaFirmwareSourcePickerDialog(
     riskAcknowledged: Boolean,
     onRiskAcknowledgedChange: (Boolean) -> Unit,
     onDismissRequest: () -> Unit,
-    onSourceSelected: (OtaFirmwareSource) -> Unit,
+    onSelected: (OtaFirmwareSource, OtaChips) -> Unit,
 ) {
     AlertDialog(
         onDismissRequest = onDismissRequest,
@@ -1806,7 +1916,6 @@ private fun OtaFirmwareSourcePickerDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(stringResource(Res.string.dashboard_ota_source_body_one))
-                Text(stringResource(Res.string.dashboard_ota_source_body_two))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(
                         checked = riskAcknowledged,
@@ -1816,23 +1925,24 @@ private fun OtaFirmwareSourcePickerDialog(
                     Text(stringResource(Res.string.dashboard_ota_acknowledge))
                 }
                 OtaFirmwareSource.offered.forEach { source ->
-                    OutlinedButton(
-                        enabled = riskAcknowledged,
-                        onClick = { onSourceSelected(source) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 64.dp)
-                            .testTag("ota_firmware_source_${source.name.lowercase()}"),
-                        shapes = ButtonDefaults.shapes(),
-                    ) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            Text(localizedOtaSourceLabel(source), style = MaterialTheme.typography.labelLarge)
-                            Text(
-                                localizedOtaSourceDescription(source),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    if (source == OtaFirmwareSource.PERSONAL_FILE) {
+                        OtaChips.entries.forEach { chips ->
+                            OtaChoiceButton(
+                                label = localizedOtaChipsLabel(chips),
+                                description = localizedOtaChipsDescription(chips),
+                                enabled = riskAcknowledged,
+                                tag = "ota_firmware_chips_${chips.name.lowercase()}",
+                                onClick = { onSelected(source, chips) },
                             )
                         }
+                    } else {
+                        OtaChoiceButton(
+                            label = localizedOtaSourceLabel(source),
+                            description = localizedOtaSourceDescription(source),
+                            enabled = riskAcknowledged,
+                            tag = "ota_firmware_source_${source.name.lowercase()}",
+                            onClick = { onSelected(source, OtaChips.BOTH) },
+                        )
                     }
                 }
             }
@@ -1846,6 +1956,21 @@ private fun OtaFirmwareSourcePickerDialog(
             ) { Text(stringResource(Res.string.action_cancel)) }
         },
     )
+}
+
+@Composable
+private fun OtaChoiceButton(label: String, description: String, enabled: Boolean, tag: String, onClick: () -> Unit) {
+    OutlinedButton(
+        enabled = enabled,
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).testTag(tag),
+        shapes = ButtonDefaults.shapes(),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Text(label, style = MaterialTheme.typography.labelLarge)
+            Text(description, style = MaterialTheme.typography.bodySmall)
+        }
+    }
 }
 
 @Composable
@@ -2141,4 +2266,38 @@ private fun OtaProgressSection(ota: OtaSectionUiState) {
             )
         }
     }
+}
+
+/** Why Android asks for "Nearby devices" (Location on older versions) before a glasses Wi-Fi [feature]. */
+@Composable
+fun TransportPermissionDialog(feature: String?, onGrant: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Outlined.WarningAmber, contentDescription = null) },
+        title = { Text(stringResource(Res.string.dashboard_transport_permission_title)) },
+        text = {
+            Text(
+                stringResource(
+                    Res.string.dashboard_transport_permission_body,
+                    feature ?: stringResource(Res.string.dashboard_transport_permission_feature_default),
+                ),
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = onGrant,
+                modifier = Modifier.heightIn(min = 48.dp).testTag("transport_permission_confirm"),
+                shapes = ButtonDefaults.shapes(),
+            ) { Text(stringResource(Res.string.dashboard_transport_permission_confirm)) }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp).testTag("transport_permission_dismiss"),
+                shapes = ButtonDefaults.shapes(),
+            ) { Text(stringResource(Res.string.action_cancel)) }
+        },
+        shape = MaterialTheme.shapes.extraLarge,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+    )
 }

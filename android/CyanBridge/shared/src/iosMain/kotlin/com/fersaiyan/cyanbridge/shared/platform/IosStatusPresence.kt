@@ -1,6 +1,15 @@
 package com.fersaiyan.cyanbridge.shared.platform
 
 import com.fersaiyan.cyanbridge.shared.generated.resources.Res
+import com.fersaiyan.cyanbridge.shared.generated.resources.fw_offer_done_body
+import com.fersaiyan.cyanbridge.shared.generated.resources.fw_offer_done_title
+import com.fersaiyan.cyanbridge.shared.generated.resources.fw_offer_failed_body
+import com.fersaiyan.cyanbridge.shared.generated.resources.fw_offer_failed_title
+import com.fersaiyan.cyanbridge.shared.generated.resources.fw_offer_sent_body
+import com.fersaiyan.cyanbridge.shared.generated.resources.fw_offer_sent_title
+import com.fersaiyan.cyanbridge.shared.generated.resources.ios_fw_update_reopen
+import com.fersaiyan.cyanbridge.shared.generated.resources.ios_fw_update_running
+import com.fersaiyan.cyanbridge.shared.generated.resources.ios_more_status_stale
 import com.fersaiyan.cyanbridge.shared.generated.resources.ios_status_checking
 import com.fersaiyan.cyanbridge.shared.generated.resources.ios_status_downloading
 import com.fersaiyan.cyanbridge.shared.generated.resources.ios_status_glasses_connected
@@ -20,6 +29,7 @@ import org.jetbrains.compose.resources.getString
 import platform.Foundation.NSNotificationCenter
 import platform.Foundation.NSOperationQueue
 import platform.UIKit.UIApplicationDidBecomeActiveNotification
+import platform.UIKit.UIApplicationDidEnterBackgroundNotification
 import platform.UserNotifications.UNAuthorizationOptionAlert
 import platform.UserNotifications.UNAuthorizationOptionSound
 import platform.UserNotifications.UNMutableNotificationContent
@@ -42,11 +52,14 @@ internal object IosStatusPresence {
     private const val TAG = "IosStatusPresence"
     private const val GLASSES_NOTIFICATION_ID = "cyanbridge.glasses-status"
     private const val MODEL_NOTIFICATION_ID = "cyanbridge.model-download"
+    private const val UPDATE_NOTIFICATION_ID = "cyanbridge.glasses-update"
     /** The glasses link must stay the same this long before a notification. */
     private const val GLASSES_SETTLE_MS = 5_000L
     private const val GLASSES_MIN_GAP_MS = 60_000L
     /** Download progress reaches the Live Activity at most this often (state changes go at once). */
     private const val ACTIVITY_MIN_GAP_MS = 2_000L
+    /** Well inside the stale time of StatusActivityController.swift (one hour). */
+    private const val ACTIVITY_CONFIRM_MS = 10 * 60_000L
     private const val PERMISSION_DELAY_MS = 1_500L
     /** The automatic reconnect right after launch does not ask for notification permission (a pairing later does). */
     private const val LAUNCH_QUIET_MS = 20_000L
@@ -162,6 +175,50 @@ internal object IosStatusPresence {
         }
     }
 
+    // ── Glasses updates (IosFamilyOta) ──
+
+    enum class UpdateEnd { INSTALLED, SENT, FAILED }
+
+    private var updating = false
+    private var updatePercent: Int? = null
+
+    /** An update is being sent to the glasses, or they restart with it. */
+    fun updateProgress(percent: Int?) {
+        installObservers()
+        val first = !updating
+        if (!first && percent == updatePercent) return
+        updating = true
+        updatePercent = percent
+        if (first) requestNotificationPermission()
+        pushActivity(force = first)
+    }
+
+    /** The update is over; null when there is nothing to tell (stopped by the user). Does nothing when none ran. */
+    fun updateEnded(end: UpdateEnd?) {
+        if (!updating) return
+        updating = false
+        updatePercent = null
+        pushActivity(force = true)
+        UNUserNotificationCenter.currentNotificationCenter().removeDeliveredNotificationsWithIdentifiers(listOf(UPDATE_NOTIFICATION_ID))
+        if (end == null || !IosBackgroundExecution.isInBackground) return
+        val (title, body) = when (end) {
+            UpdateEnd.INSTALLED -> Res.string.fw_offer_done_title to Res.string.fw_offer_done_body
+            UpdateEnd.SENT -> Res.string.fw_offer_sent_title to Res.string.fw_offer_sent_body
+            UpdateEnd.FAILED -> Res.string.fw_offer_failed_title to Res.string.fw_offer_failed_body
+        }
+        scope.launch { post(UPDATE_NOTIFICATION_ID, getString(title), getString(body), sound = true) }
+    }
+
+    /** iOS may pause the app soon after it leaves the screen, and the transfer with it: ask the user to come back. */
+    private fun onLeftTheScreen() {
+        if (!updating) return
+        scope.launch {
+            val title = getString(Res.string.ios_fw_update_running)
+            val body = getString(Res.string.ios_fw_update_reopen)
+            if (updating && IosBackgroundExecution.isInBackground) post(UPDATE_NOTIFICATION_ID, title, body, sound = true)
+        }
+    }
+
     // ── Notifications ──
 
     /** Asks for notification permission once, with the app in front (iOS shows its prompt only the first time). */
@@ -197,6 +254,18 @@ internal object IosStatusPresence {
     private fun installObservers() {
         if (observersInstalled) return
         observersInstalled = true
+        scope.launch {
+            // Tells iOS that the status still holds; without it the lock screen says that it is old.
+            while (true) {
+                delay(ACTIVITY_CONFIRM_MS)
+                if (glassesConnected || downloadName != null || updating) pushActivity()
+            }
+        }
+        NSNotificationCenter.defaultCenter.addObserverForName(
+            UIApplicationDidEnterBackgroundNotification,
+            `object` = null,
+            queue = NSOperationQueue.mainQueue,
+        ) { _ -> onLeftTheScreen() }
         NSNotificationCenter.defaultCenter.addObserverForName(
             UIApplicationDidBecomeActiveNotification,
             `object` = null,
@@ -205,7 +274,7 @@ internal object IosStatusPresence {
             glassesJob?.cancel()
             if (glassesSeen) knownConnected = glassesConnected
             UNUserNotificationCenter.currentNotificationCenter()
-                .removeDeliveredNotificationsWithIdentifiers(listOf(GLASSES_NOTIFICATION_ID))
+                .removeDeliveredNotificationsWithIdentifiers(listOf(GLASSES_NOTIFICATION_ID, UPDATE_NOTIFICATION_ID))
             // iOS only starts a Live Activity from the foreground: one that could not start in the background starts now.
             pushActivity(force = true)
         }
@@ -222,7 +291,9 @@ internal object IosStatusPresence {
             val connected = glassesConnected
             val name = downloadName
             val glassesTitle = getString(if (connected) Res.string.ios_status_glasses_connected else Res.string.ios_status_glasses_not_connected)
+            val update = updating
             val downloadText = when {
+                update -> getString(Res.string.ios_fw_update_running)
                 name == null -> ""
                 verifying -> getString(Res.string.ios_status_checking, name)
                 else -> getString(Res.string.ios_status_downloading, name)
@@ -232,9 +303,14 @@ internal object IosStatusPresence {
                 glassesConnected = connected,
                 glassesTitle = glassesTitle,
                 glassesDetail = if (connected) glassesLabel else "",
-                downloading = name != null,
+                downloading = update || name != null,
                 downloadText = downloadText,
-                downloadPercent = if (name == null || verifying) -1 else downloadPercent ?: -1,
+                downloadPercent = when {
+                    update -> updatePercent ?: -1
+                    name == null || verifying -> -1
+                    else -> downloadPercent ?: -1
+                },
+                staleTitle = getString(Res.string.ios_more_status_stale),
             )
         }
     }

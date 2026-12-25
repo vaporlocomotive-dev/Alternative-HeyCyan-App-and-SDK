@@ -68,9 +68,7 @@
 -keep class com.google.protobuf.** { *; }
 -keep class com.dokar.** { *; }
 -keep class io.github.jaredmdobson.** { *; }
--keep class com.chad.library.** { *; }
 -keep class com.hjq.** { *; }
--keep class com.xiasuhuei321.** { *; }
 
 # Native methods anywhere keep their names.
 -keepclasseswithmembernames,includedescriptorclasses class * { native <methods>; }
@@ -85,7 +83,8 @@
 # Optional dependencies that vendor SDKs reference but CyanBridge never shipped (the unminified
 # builds lacked them too, so runtime behaviour is unchanged).
 #   Mentra SDK: Expo modules, sherpa-onnx STT/TTS, Vuzix Ultralite, VAD, NanoHTTPD, Picasso, AVIF.
-#   MoYoung SDK: JieLi audio decode + OTA, mltcode pay certification.
+#   MoYoung SDK: JieLi audio decode + OTA. Its licence library (com.android.mltcode) is called in normal use, so the app
+#   has a stand-in for it; without a -dontwarn here a missing class fails the build.
 -dontwarn expo.modules.**
 -dontwarn com.k2fsa.sherpa.**
 -dontwarn com.vuzix.ultralite.**
@@ -94,5 +93,4 @@
 -dontwarn com.squareup.picasso.**
 -dontwarn com.radzivon.bartoshyk.**
 -dontwarn com.jieli.**
--dontwarn com.android.mltcode.**
 -dontwarn com.facebook.common.build.BuildConstants

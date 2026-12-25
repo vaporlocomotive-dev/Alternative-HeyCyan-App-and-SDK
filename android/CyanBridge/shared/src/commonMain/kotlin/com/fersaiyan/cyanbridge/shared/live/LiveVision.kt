@@ -183,8 +183,8 @@ class LiveVisualAudioHold(private val ingestMarginMs: Long = IMAGE_INGEST_MARGIN
  * the glasses' shutter sound and takes about 4 s, so there is no continuous video on iOS.
  *
  * Android 2.6.0 equivalents (GeminiLiveVisionPreferences.imageDelaySeconds, see [LiveVisionChoice]):
- * 2 = a fresh still on every significant speech turn ([EVERY_TURN], HeyCyan's default), 3 = live
- * video (the glasses' Wi-Fi Direct stream; everyone else's default). "Only the first image" (0) is
+ * 2 = a fresh still on every significant speech turn ([EVERY_TURN]), 3 = live
+ * video (the glasses' Wi-Fi Direct stream; the default). "Only the first image" (0) is
  * no longer offered. iOS has no glasses video stream, so live video becomes [INTERVAL]: one photo
  * every [LiveVisionSettings.intervalMs] (at least [LiveVisionSettings.MIN_INTERVAL_MS]) while the
  * session listens. [OFF] and [OPENING] remain for the engine's own use and tests.
@@ -205,6 +205,15 @@ enum class LiveVisionMode {
 
     /** Opening photo plus one photo every interval while listening (replaces Android's live video). */
     INTERVAL,
+
+    /**
+     * HeyCyan on its own Bluetooth microphone (iOS with the screen off), as Android's GeminiLiveVisionController
+     * (photoAtSpeechEnd): the glasses cannot stream the microphone and send a photo at once, so the turn's photo is
+     * taken once the user stops speaking ([LiveVisionPolicy.SPEECH_END_PHOTO_DEBOUNCE_MS] later; speech that resumes
+     * first cancels it). The turn is held from the end of speech until the photo is in, so Gemini answers with it.
+     * The session's opening image is the wake word's photo when there is one.
+     */
+    AFTER_SPEECH,
 }
 
 data class LiveVisionSettings(
@@ -256,7 +265,11 @@ object LiveVisionPolicy {
     }
 
     /** The refresh interval for a speech-start still: 0 (every turn) or none. */
-    fun speechRefreshIntervalMs(mode: LiveVisionMode): Long? = if (mode == LiveVisionMode.EVERY_TURN) 0L else null
+    fun speechRefreshIntervalMs(mode: LiveVisionMode): Long? =
+        if (mode == LiveVisionMode.EVERY_TURN || mode == LiveVisionMode.AFTER_SPEECH) 0L else null
+
+    /** [LiveVisionMode.AFTER_SPEECH]: silence after speech before the turn's photo (Android END_PHOTO_DEBOUNCE_MS). */
+    const val SPEECH_END_PHOTO_DEBOUNCE_MS = 400L
 }
 
 /**

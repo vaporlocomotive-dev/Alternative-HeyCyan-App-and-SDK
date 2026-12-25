@@ -79,11 +79,15 @@ data class GlassesCustomizationUiState(
     val accessibilityAttested: Boolean = false,
     /** The country the user typed or picked for that declaration (never read from the phone). */
     val attestedCountry: String = "",
+    /** The "custom firmware is experimental" popup: a request that is ready to go waits for its answer. */
+    val riskNotice: Boolean = false,
     val busy: Boolean = false,
     val progress: String? = null,
     val jobs: List<CustomizationJobUi> = emptyList(),
     val installing: Boolean = false,
     val installStatus: String? = null,
+    /** False: this phone cannot install the emailed firmware, and the card says where to do it. */
+    val installsHere: Boolean = true,
 ) {
     val canRecord: Boolean get() = phase == CustomizationPhase.READY && wakeSupported && !recording && !busy && samples.size < sampleMax
     /** Recording light or camera sound off: an accessibility-only request that a person checks. */
@@ -109,7 +113,11 @@ interface GlassesCustomizationActions {
     fun setConsent(accepted: Boolean)
     fun setAccessibilityAttested(accepted: Boolean)
     fun setAttestedCountry(country: String)
+    /** Checks the request and, when it can be sent, asks the user to accept the risks first ([GlassesCustomizationUiState.riskNotice]). */
     fun submit()
+    /** [shownText]: the popup's title and text as the user saw them, sent as proof of what was accepted. */
+    fun acceptRisk(shownText: String)
+    fun dismissRisk()
     fun cancelJob(id: String)
     fun installFirmware()
 }
@@ -135,7 +143,7 @@ class GlassesCustomizationViewModel(
     private val platform: CustomizationPlatform,
     private val io: CoroutineDispatcher,
 ) : ViewModel(), GlassesCustomizationActions {
-    private val _state = MutableStateFlow(GlassesCustomizationUiState())
+    private val _state = MutableStateFlow(GlassesCustomizationUiState(installsHere = platform.canInstallFirmware))
     val state: StateFlow<GlassesCustomizationUiState> = _state.asStateFlow()
     private val effects = ScreenEffects()
     val effectFlow get() = effects.flow
@@ -427,7 +435,18 @@ class GlassesCustomizationViewModel(
 
     // ── Submit ──
 
-    override fun submit() {
+    override fun submit() = submit(acceptedRiskText = null)
+
+    override fun acceptRisk(shownText: String) {
+        if (!_state.value.riskNotice) return
+        _state.update { it.copy(riskNotice = false) }
+        submit(shownText)
+    }
+
+    override fun dismissRisk() = _state.update { it.copy(riskNotice = false) }
+
+    /** Nothing leaves the phone before the risks are accepted ([acceptedRiskText]); every request asks again. */
+    private fun submit(acceptedRiskText: String?) {
         val s = _state.value
         val found = glasses
         val cfg = config
@@ -461,6 +480,10 @@ class GlassesCustomizationViewModel(
             _state.update { it.copy(progress = UNIT_MAC_MISSING) }
             return
         }
+        if (acceptedRiskText == null) {
+            _state.update { it.copy(riskNotice = true, progress = null) }
+            return
+        }
         val request = CustomizationJobRequest(
             glasses = found,
             wakePhrase = phrase.takeIf { wantsWake },
@@ -471,6 +494,7 @@ class GlassesCustomizationViewModel(
             muteShutter = s.muteShutter,
             consentVersion = cfg.consentVersion,
             attestedCountry = country.takeIf { s.capturesCue },
+            acceptedRiskText = acceptedRiskText,
         )
         _state.update { it.copy(busy = true, progress = "Creating the build request…") }
         viewModelScope.launch {

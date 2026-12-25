@@ -11,6 +11,7 @@ import com.fersaiyan.cyanbridge.bridge.core.MediaSyncTransport
 import com.fersaiyan.cyanbridge.bridge.core.OnboardRecording
 import com.fersaiyan.cyanbridge.bridge.core.RecordingSettingsControl
 import com.fersaiyan.cyanbridge.bridge.core.VolumeReporting
+import com.fersaiyan.cyanbridge.media.rtsp.LiveVideoQuality
 import com.fersaiyan.cyanbridge.shared.devices.GlassesFamilyProfile
 import com.fersaiyan.cyanbridge.shared.devices.GlassesFamilyProfiles
 import com.fersaiyan.cyanbridge.shared.glasses.LivePreviewUiState
@@ -105,7 +106,10 @@ internal open class LegacySdkGlasses(
             "Disconnected"
         }
         binding.statusText.text = status
-        context.screen.updateDashboardState { state -> state.copy(connectionLabel = status) }
+        // These glasses do not report a recording; one of the glasses selected before must not stay on the buttons.
+        context.screen.updateDashboardState { state ->
+            state.copy(connectionLabel = status, isVideoRecording = false, isAudioRecording = false)
+        }
         context.connection.updateDeviceClassText()
         if (connected) {
             context.heyCyanSettings.configureHeyCyanWakeWordIfNeeded()
@@ -159,4 +163,5 @@ internal class HeyCyanGlasses(context: GlassesDeviceContext) :
 
     override fun dashboardLivePreview(): LivePreviewUiState =
         context.livePreviewUiState(context.host.heyCyanLivePreviewManager.uiState.value, isAvailable = true)
+            .copy(quality = LiveVideoQuality.uiState(context.activity).value)
 }

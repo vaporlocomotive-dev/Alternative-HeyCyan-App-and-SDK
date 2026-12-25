@@ -377,6 +377,7 @@ class LiveSessionEngine(
     private var visualHoldTimeoutJob: Job? = null
     private var openingJob: Job? = null
     private var stillJob: Job? = null
+    private var endPhotoJob: Job? = null
     private var intervalJob: Job? = null
     private var turnSenderJob: Job? = null
     private var playbackWatchJob: Job? = null
@@ -430,7 +431,8 @@ class LiveSessionEngine(
         override fun onCaptureError(detail: String) {
             scope.launch {
                 PlatformLogger.e(TAG, "Live capture error: $detail")
-                if (active) teardown(GeminiLiveState.ERROR, detail)
+                // Said aloud: with the screen off the user only hears the glasses (it was silent before).
+                if (active) teardown(GeminiLiveState.ERROR, detail, LiveAnnouncement.GENERIC_FAILURE)
             }
         }
 
@@ -541,7 +543,8 @@ class LiveSessionEngine(
         }
         if (audioError != null) {
             PlatformLogger.e(TAG, "Live audio did not start: $audioError")
-            teardown(GeminiLiveState.ERROR, audioError)
+            // Said aloud: a start from the locked phone otherwise ended with the glasses' beep and nothing else.
+            teardown(GeminiLiveState.ERROR, audioError, LiveAnnouncement.GENERIC_FAILURE)
             return
         }
         val route = audio.describeRoute()
@@ -611,6 +614,7 @@ class LiveSessionEngine(
                     when {
                         source == null -> "Glasses vision: no camera source"
                         settings.vision.mode == LiveVisionMode.EVERY_TURN -> "Glasses vision: a fresh photo each time you speak"
+                        settings.vision.mode == LiveVisionMode.AFTER_SPEECH -> "Glasses vision: a fresh photo when you stop speaking"
                         else -> "Glasses vision: photo button only"
                     },
                 )
@@ -878,8 +882,12 @@ class LiveSessionEngine(
         imageTurns.onSocketClosed(null, message)
         val readableBody = if (LiveSocketFailurePolicy.shouldReadBody(httpStatus)) body.orEmpty() else ""
         when (val outcome = LiveSocketFailurePolicy.classify(callbacks.config, httpStatus, readableBody, message)) {
-            is LiveSocketFailurePolicy.Outcome.FreeDailyLimit -> {
-                teardown(GeminiLiveState.ERROR, outcome.detail, LiveAnnouncement.FREE_DAILY_LIMIT_REACHED)
+            LiveSocketFailurePolicy.Outcome.FreeDailyLimit -> {
+                endForUsageLimit(LiveAnnouncement.FREE_DAILY_LIMIT_REACHED)
+                return
+            }
+            LiveSocketFailurePolicy.Outcome.QuotaExhausted -> {
+                endForUsageLimit(LiveAnnouncement.quotaExhausted(callbacks.config.plan))
                 return
             }
             is LiveSocketFailurePolicy.Outcome.EconomyRejected -> {
@@ -932,6 +940,12 @@ class LiveSessionEngine(
             return
         }
         pendingConnectError = LiveSessionPolicy.connectError(code, reason)
+        if (!wasSetupComplete && !sessionResumptionHandle.isNullOrBlank() && LiveSessionPolicy.resumptionRejected(code, reason)) {
+            // Resuming kept failing until the session ended (2026-12-11 18:16, three windows): Gemini forgets the
+            // conversation, but the session goes on.
+            PlatformLogger.w(TAG, "Gemini does not know the resumed session (code=$code $reason); the next window starts a new one")
+            sessionResumptionHandle = null
+        }
         if (!wasSetupComplete && ++preSetupFailures > LiveSessionPolicy.MAX_PRE_SETUP_FAILURES) {
             PlatformLogger.w(TAG, "Live sockets keep failing before setup; ending the session")
             teardown(GeminiLiveState.ERROR, "Gemini Live connection failed. Please try again.", LiveAnnouncement.GENERIC_FAILURE)
@@ -1163,7 +1177,7 @@ class LiveSessionEngine(
                 is LiveServerEvent.Error -> {
                     PlatformLogger.e(TAG, "Live server error quotaExhausted=${event.quotaExhausted}")
                     if (event.quotaExhausted) {
-                        teardown(GeminiLiveState.ERROR, "Live quota exhausted. Please wait for quota reset or upgrade.")
+                        endForUsageLimit(LiveAnnouncement.quotaExhausted(config?.plan))
                     } else {
                         teardown(GeminiLiveState.ERROR, "Gemini Live session failed. Please try again.", LiveAnnouncement.GENERIC_FAILURE)
                     }
@@ -1475,7 +1489,9 @@ class LiveSessionEngine(
     private fun onUserSpeechActivity(speaking: Boolean) {
         _ui.update { it.copy(userSpeaking = speaking) }
         val changedToSpeaking = speaking && !visionUserSpeaking
+        val changedToSilent = !speaking && visionUserSpeaking
         visionUserSpeaking = speaking
+        if (settings.vision.mode == LiveVisionMode.AFTER_SPEECH) onSpeechEdgeForEndPhoto(changedToSpeaking, changedToSilent)
         if (!speaking) return
         // The local detector only cancels the inactivity timer; it never ends a Gemini turn.
         cancelIdle("microphone activity")
@@ -1701,13 +1717,16 @@ class LiveSessionEngine(
         }
     }
 
-    /** EVERY_TURN: a fresh still when the wearer starts speaking (GeminiLiveVisionController.maybeCaptureAutomaticStill). */
-    private fun maybeCaptureAutomaticStill() {
-        val source = images ?: return
+    /**
+     * EVERY_TURN: a fresh still when the wearer starts speaking; AFTER_SPEECH: when they stop
+     * (GeminiLiveVisionController.maybeCaptureAutomaticStill). False when no capture started.
+     */
+    private fun maybeCaptureAutomaticStill(): Boolean {
+        val source = images ?: return false
         val now = clock()
-        if (!automaticImageAllowed(now)) return
-        if (!LiveVisionPolicy.shouldCaptureAutomaticStill(now, lastAutomaticStillMs, captureInProgress, LiveVisionPolicy.speechRefreshIntervalMs(settings.vision.mode))) return
-        if (captureLock.isLocked) return // A photo is being taken; it covers this turn.
+        if (!automaticImageAllowed(now)) return false
+        if (!LiveVisionPolicy.shouldCaptureAutomaticStill(now, lastAutomaticStillMs, captureInProgress, LiveVisionPolicy.speechRefreshIntervalMs(settings.vision.mode))) return false
+        if (captureLock.isLocked) return false // A photo is being taken; it covers this turn.
         // The shutter sounds when the capture is issued: start the cooldown on the attempt, and
         // claim the capture now so a second speech start cannot launch another one.
         lastAutomaticStillMs = now
@@ -1715,8 +1734,9 @@ class LiveSessionEngine(
         deferAudioForVisualContext()
         stillJob = scope.launch {
             try {
-                setVision("Glasses vision: capturing a fresh still while you speak")
-                val photo = captureForSession(source, "speech")
+                val afterSpeech = settings.vision.mode == LiveVisionMode.AFTER_SPEECH
+                setVision(if (afterSpeech) "Glasses vision: capturing the turn's photo" else "Glasses vision: capturing a fresh still while you speak")
+                val photo = captureForSession(source, if (afterSpeech) "turn" else "speech")
                 if (active && photo != null) {
                     setVision(if (sendStill(photo)) "Glasses vision: fresh still queued" else "Glasses vision: image was not queued")
                 } else if (active) {
@@ -1725,6 +1745,33 @@ class LiveSessionEngine(
             } finally {
                 if (active) releaseAudioAfterVisualContext() else clearDelayedAudio()
             }
+        }
+        return true
+    }
+
+    /**
+     * AFTER_SPEECH (Android GeminiLiveVisionController.onSpeechActivity, photoAtSpeechEnd): the turn is held from the end
+     * of speech and its photo taken [LiveVisionPolicy.SPEECH_END_PHOTO_DEBOUNCE_MS] later; speech that resumes first
+     * cancels the photo and lets the held audio go. The image source closes the glasses' microphone around the photo,
+     * after the question, and the held turn reaches Gemini with the photo before it.
+     */
+    private fun onSpeechEdgeForEndPhoto(changedToSpeaking: Boolean, changedToSilent: Boolean) {
+        if (changedToSpeaking || (changedToSilent && modelSpeaking)) {
+            endPhotoJob?.cancel()
+            endPhotoJob = null
+            if (!captureInProgress) releaseAudioAfterVisualContext()
+            return
+        }
+        if (!changedToSilent || images == null || captureInProgress) return
+        val now = clock()
+        if (!automaticImageAllowed(now) || captureLock.isLocked) return
+        deferAudioForVisualContext()
+        endPhotoJob?.cancel()
+        endPhotoJob = scope.launch {
+            delay(LiveVisionPolicy.SPEECH_END_PHOTO_DEBOUNCE_MS)
+            endPhotoJob = null
+            PlatformLogger.i(TAG, "Speech ended ${LiveVisionPolicy.SPEECH_END_PHOTO_DEBOUNCE_MS} ms ago; taking the turn's photo (glasses microphone)")
+            if (!maybeCaptureAutomaticStill()) releaseAudioAfterVisualContext()
         }
     }
 
@@ -1882,7 +1929,7 @@ class LiveSessionEngine(
             val result = reporter.reportUsage(current.reservationId, usage, deltaInputMs, deltaOutputMs, deltaImages)
             if (result == LiveUsageResult.QUOTA_EXHAUSTED && active) {
                 PlatformLogger.w(TAG, "Live quota exhausted mid-session, stopping")
-                teardown(GeminiLiveState.ERROR, "Live quota exhausted. Please wait for quota reset or upgrade.")
+                endForUsageLimit(LiveAnnouncement.quotaExhausted(current.plan))
             } else if (result == LiveUsageResult.FAILED) {
                 PlatformLogger.w(TAG, "Live usage report failed")
             }
@@ -1904,6 +1951,10 @@ class LiveSessionEngine(
     }
 
     private fun listeningDurationMs(): Long = if (listeningStartedAtMs > 0L) clock() - listeningStartedAtMs else 0L
+
+    /** Says why, and shows the same text. */
+    private fun endForUsageLimit(limit: LiveAnnouncement) =
+        teardown(GeminiLiveState.ERROR, LiveAnnouncementMessages.text(limit, request?.language.orEmpty()), limit)
 
     /**
      * Ends the session (Android GeminiLiveClient.stop + GeminiLiveForegroundService.stopLive): no
@@ -1930,12 +1981,12 @@ class LiveSessionEngine(
         )
         listOf(
             tokenJob, reconnectJob, renewJob, windowRotationJob, renewalPrefetchJob, sessionResumptionJob, meteredLimitJob,
-            maxDurationJob, idleJob, visualHoldTimeoutJob, openingJob, stillJob, intervalJob, turnSenderJob, playbackWatchJob,
-            pendingEndTimeout, cueJob, levelsJob,
+            maxDurationJob, idleJob, visualHoldTimeoutJob, openingJob, stillJob, endPhotoJob, intervalJob, turnSenderJob,
+            playbackWatchJob, pendingEndTimeout, cueJob, levelsJob,
         ).forEach { it?.cancel() }
         tokenJob = null; reconnectJob = null; renewJob = null; windowRotationJob = null; renewalPrefetchJob = null
         sessionResumptionJob = null; meteredLimitJob = null; maxDurationJob = null; idleJob = null; visualHoldTimeoutJob = null
-        openingJob = null; stillJob = null; intervalJob = null; turnSenderJob = null; playbackWatchJob = null
+        openingJob = null; stillJob = null; endPhotoJob = null; intervalJob = null; turnSenderJob = null; playbackWatchJob = null
         pendingEndTimeout = null; cueJob = null; levelsJob = null
         pendingEndAction = null
         prefetchedRenewal = null

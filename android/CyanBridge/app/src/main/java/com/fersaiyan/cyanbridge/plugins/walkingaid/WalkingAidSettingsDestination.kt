@@ -1,5 +1,7 @@
 package com.fersaiyan.cyanbridge.plugins.walkingaid
 
+import com.fersaiyan.cyanbridge.ui.findFragmentActivity
+import com.fersaiyan.cyanbridge.plugins.NativePluginPermissions
 import com.fersaiyan.cyanbridge.plugins.settings.KeepRunningRow
 import androidx.compose.material3.ButtonDefaults
 import com.fersaiyan.cyanbridge.ui.nav.AppRoute
@@ -104,7 +106,6 @@ fun WalkingAidSettingsScreen(
     val vm = viewModel
     val hasCamera = vm.hasCamera
     val cameraUnavailableReason = vm.cameraUnavailableReason
-    val enabled = vm.enabled
     val running = vm.running
     val videoMode = vm.videoMode
     val aidMode = vm.aidMode
@@ -200,12 +201,16 @@ fun WalkingAidSettingsScreen(
 
                     Spacer(modifier = Modifier.height(12.dp))
 
+                    // Mode and video source are read when a session starts; switching the plugin on starts none.
+                    if (running) {
+                        Text(stringResource(R.string.walking_aid_next_start_note), style = MaterialTheme.typography.bodySmall)
+                        Spacer(modifier = Modifier.height(8.dp))
+                    }
                     Text(stringResource(R.string.walking_aid_mode_title), fontWeight = FontWeight.Medium)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         WalkingAidMode.entries.forEach { mode ->
                             FilterChip(
                                 selected = aidMode == mode,
-                                enabled = !enabled && !running,
                                 onClick = { vm.onAidModeSelected(mode) },
                                 label = { Text(stringResource(if (mode == WalkingAidMode.EXPLORE)
                                     R.string.walking_aid_mode_explore else R.string.walking_aid_mode_walking)) },
@@ -223,8 +228,12 @@ fun WalkingAidSettingsScreen(
                         selected = videoMode,
                         deviceClass = selectedDevice,
                         sdk = Build.VERSION.SDK_INT,
-                        enabled = !enabled && !running,
-                        onSelected = vm::onVideoModeSelected,
+                        enabled = true,
+                        onSelected = { mode ->
+                            vm.onVideoModeSelected(mode)
+                            // Live video needs more than photos do: ask now, as a start by voice cannot.
+                            context.findFragmentActivity()?.let { NativePluginPermissions.ensure(it, NativePluginIds.WALKING_AID) {} }
+                        },
                     )
                     Text(
                         stringResource(R.string.walking_aid_video_source_help),
@@ -546,13 +555,13 @@ fun WalkingAidSettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(stringResource(R.string.walking_aid_goal_question_setting), modifier = Modifier.weight(1f))
+                        Text(stringResource(R.string.walking_aid_sign_reader_setting), modifier = Modifier.weight(1f))
                         Switch(
-                            checked = vm.goalQuestionEnabled,
-                            onCheckedChange = vm::onGoalQuestionChange,
+                            checked = vm.signReaderEnabled,
+                            onCheckedChange = vm::onSignReaderChange,
                         )
                     }
-                    WalkingAidRideAccessRow(vm.goalQuestionEnabled)
+                    WalkingAidRideAccessRow(vm.signReaderEnabled)
                     // One popup at a time: the detector offer first.
                     if (!WalkingAidDetectorUpgrade.showing) WalkingAidDepthUpgradeDialog(vm)
                 }

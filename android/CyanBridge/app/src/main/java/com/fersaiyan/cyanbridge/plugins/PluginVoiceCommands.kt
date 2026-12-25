@@ -17,10 +17,7 @@ import com.fersaiyan.cyanbridge.plugins.errandbrain.RemindMeSpoken
 import com.fersaiyan.cyanbridge.plugins.handsfreetranslator.HandsFreeTranslatorService
 import com.fersaiyan.cyanbridge.plugins.livecaptionrelay.LiveCaptionRelayService
 import com.fersaiyan.cyanbridge.plugins.meetingsparknotes.MeetingNotesWorker
-import com.fersaiyan.cyanbridge.plugins.walkingaid.WalkingAidPreferences
-import com.fersaiyan.cyanbridge.plugins.walkingaid.WalkingAidRideAccess
 import com.fersaiyan.cyanbridge.plugins.walkingaid.WalkingAidService
-import com.fersaiyan.cyanbridge.plugins.walkingaid.WalkingAidVideoMode
 import com.fersaiyan.cyanbridge.shared.assistant.PluginCommand
 import com.fersaiyan.cyanbridge.shared.assistant.SpokenRoute
 import com.fersaiyan.cyanbridge.shared.plugins.NativePluginIds
@@ -29,7 +26,6 @@ import com.fersaiyan.cyanbridge.shared.prefs.get
 import com.fersaiyan.cyanbridge.ui.CommunityPluginPrefs
 import com.fersaiyan.cyanbridge.ui.hasBluetooth
 import com.fersaiyan.cyanbridge.ui.hasNotificationPermission
-import com.fersaiyan.cyanbridge.ui.hasWifiP2pPermission
 import com.fersaiyan.cyanbridge.ui.nativePluginSupported
 
 /**
@@ -108,7 +104,7 @@ object PluginVoiceCommands {
                 else -> when {
                     LiveCaptionRelayService.isRunning() -> context.getString(R.string.plugin_voice_already_on, name)
                     !PluginVoicePermissions.hasRequiredPermissions(context) -> needsMic
-                    else -> started.also { LiveCaptionRelayService.start(context) }
+                    else -> afterStoppingOther(context, PluginRoute.TRANSLATE, started).also { LiveCaptionRelayService.start(context) }
                 }
             }
             PluginRoute.TRANSLATE -> when (command) {
@@ -116,12 +112,20 @@ object PluginVoiceCommands {
                 else -> when {
                     HandsFreeTranslatorService.isRunning() -> context.getString(R.string.plugin_voice_already_on, name)
                     !PluginVoicePermissions.hasRequiredPermissions(context) -> needsMic
-                    else -> started.also { HandsFreeTranslatorService.start(context) }
+                    else -> afterStoppingOther(context, PluginRoute.CAPTIONS, started).also { HandsFreeTranslatorService.start(context) }
                 }
             }
             PluginRoute.NOTES -> when (command) {
                 PluginCommand.Stop -> stopped.also { MeetingCaptureService.stop(context) }
-                PluginCommand.Summary -> context.getString(R.string.plugin_voice_notes_summary).also { MeetingNotesWorker.enqueue(context) }
+                PluginCommand.Summary -> {
+                    val making = context.getString(R.string.plugin_voice_notes_summary)
+                    // Notes are made of a finished recording, so asking for them ends the one that runs.
+                    if (MeetingCapturePrefs.getState(context).isRecording) {
+                        "$stopped $making".also { MeetingCaptureService.stop(context, makeNotes = true) }
+                    } else {
+                        making.also { MeetingNotesWorker.enqueue(context) }
+                    }
+                }
                 else -> when {
                     MeetingCapturePrefs.getState(context).isRecording -> context.getString(R.string.plugin_voice_already_on, name)
                     !hasMicrophone(context) -> needsMic
@@ -136,6 +140,16 @@ object PluginVoiceCommands {
                 else -> context.getString(R.string.plugin_voice_no_task)
             }
         }
+    }
+
+    /** Captions and the translator both listen all the time: [other] gives up the microphone, and [started] says so. */
+    private fun afterStoppingOther(context: Context, other: PluginRoute, started: String): String {
+        when {
+            other == PluginRoute.CAPTIONS && LiveCaptionRelayService.isRunning() -> LiveCaptionRelayService.stop(context)
+            other == PluginRoute.TRANSLATE && HandsFreeTranslatorService.isRunning() -> HandsFreeTranslatorService.stop(context)
+            else -> return started
+        }
+        return context.getString(R.string.plugin_voice_stopped, context.getString(spokenName(other))) + " " + started
     }
 
     /** Remind Me's `[remind]` payload: a Clock alarm or timer, a reminder (calendar or its own), or a to-do. */
@@ -158,17 +172,11 @@ object PluginVoiceCommands {
             RemindMeSpoken.Outcome.NothingToDo -> context.getString(R.string.plugin_voice_no_task)
         }
 
-    /** What Walking Aid needs before it starts, checked without prompts (the glasses shortcut asks for ride access). */
+    /**
+     *  What Walking Aid needs before it starts, checked without prompts. Ride notification access and live
+     *  video's Wi-Fi permission are optional (photos work without it): not checked. */
     private fun walkingAidReady(context: Context): Boolean {
         if (!hasBluetooth(context) || !hasNotificationPermission(context)) return false
-        val videoModes = setOf(
-            WalkingAidVideoMode.EYEVUE_VIDEO,
-            WalkingAidVideoMode.HEYCYAN_VIDEO,
-            WalkingAidVideoMode.MENTRA_VIDEO,
-            WalkingAidVideoMode.TUNEBUDS_VIDEO,
-        )
-        if (WalkingAidPreferences.getVideoMode(context) in videoModes && !hasWifiP2pPermission(context)) return false
-        if (WalkingAidRideAccess.shouldAskAtStart(context)) return false
         if (DeviceProfileStore.isMetaSelected(context)) {
             val manager = MetaRaybanManager.getInstance(context)
             if (MetaDatPermissions.missing(context).isNotEmpty() || !manager.isCameraReady() || !manager.cameraPermissionGranted.value) {

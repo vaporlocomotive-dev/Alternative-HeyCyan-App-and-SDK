@@ -25,6 +25,8 @@ data class FamilyGlassesFirmware(
     val batteryPercent: Int? = null,
     /** What the glasses reported about their model and camera chip; null when not read. */
     val identity: GlassesIdentity? = null,
+    /** HeyCyan: the Wi-Fi chip's hardware version, which its firmware is built for. */
+    val wifiHardwareVersion: String? = null,
 )
 
 /** An image about to be installed, with what its source says about it. */
@@ -95,7 +97,7 @@ object FamilyFirmwareRules {
         audioBusy: Boolean,
     ): Set<FamilyOtaBlocker> = buildSet {
         if (!connected) add(FamilyOtaBlocker.NOT_CONNECTED)
-        // An unknown level does not block (the glasses refuse a low-battery update themselves).
+        // An unknown level does not disable the buttons: the start asks the glasses and refuses if they do not answer.
         if (batteryPercent != null && batteryPercent < minBatteryPercent(family)) add(FamilyOtaBlocker.BATTERY_LOW)
         if (glassesBusy) add(FamilyOtaBlocker.GLASSES_BUSY)
         if (audioBusy) add(FamilyOtaBlocker.AUDIO_BUSY)

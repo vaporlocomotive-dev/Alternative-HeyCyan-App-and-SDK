@@ -51,6 +51,7 @@ class PrefsInventoryTest {
         cyanbridge_prefs/free_cloud_offer_pending STRING ""
         cyanbridge_prefs/free_cloud_limit_day STRING ""
         cyanbridge_prefs/media_sync_flow STRING null
+        cyanbridge_prefs/heycyan_live_quality STRING null
         cyanbridge_onboarding/welcome_done BOOLEAN false
         appearance_settings/theme_mode STRING "SYSTEM" ios=cyanbridge_appearance/theme_mode
         appearance_settings/accent_profile STRING "cyan" ios=cyanbridge_appearance/accent_profile
@@ -94,6 +95,7 @@ class PrefsInventoryTest {
         device_profile/hotspot_preferred_* BOOLEAN false
         device_profile/hotspot_join_approved_* BOOLEAN false
         device_profile/fw_offer_snooze_* LONG 0
+        device_profile/camera_fw_* STRING ""
         device_profile/controls_guide_offered_* BOOLEAN false
         device_profile/fw_update_awaiting_reconnect STRING ""
         version_check/last_version_check_time LONG 0
@@ -101,6 +103,7 @@ class PrefsInventoryTest {
         version_check/rate_prompt_reviewed BOOLEAN false
         version_check/rate_prompt_snoozed_at LONG 0
         version_check/rate_prompt_snoozed_version STRING ""
+        version_check/rate_after_update_to STRING ""
         phone_speed/fetched_version LONG 0
         phone_speed/payload STRING ""
         glasses_catalog/last_fetch LONG 0
@@ -116,6 +119,7 @@ class PrefsInventoryTest {
         local_models_sections/section_* BOOLEAN false
         meta_registration/setup_choice STRING "NONE"
         meta_registration/recorded_path STRING "UNKNOWN"
+        meta_registration/age_confirmed BOOLEAN false
         cyanbridge_accessibility/vision_assistance_choice STRING "UNSET"
         cyanbridge_accessibility/usage_purpose STRING null
         assistant_answer_history/answers_json STRING "[]"
@@ -286,6 +290,7 @@ class PrefsInventoryTest {
         chat_memory_prefs/deferred_queue_json STRING "[]"
         daily_summary_prefs/last_generated_ts_* LONG 0
         daily_summary_prefs/last_capture_processed_ts_* LONG 0
+        daily_summary_prefs/overnight BOOLEAN false
         daily_summary_run_history/runs_json STRING "[]"
         daily_summary_bullet_run_history/runs_json STRING "[]"
         daily_bullets_settings/custom_review_prompt STRING ""
@@ -345,6 +350,8 @@ class PrefsInventoryTest {
         tasker_image_profile/pending_token STRING null
         tasker_image_profile/verified_at_* LONG 0
         tasker_image_profile/version_* STRING null
+        tasker_image_profile/voice_opened_* STRING null
+        tasker_image_profile/photo_sent_* STRING null
         mentra_broadcast (secure)/stream_url STRING ""
         vlc_font_cache/built_for_version_code INT -1
         community_plugins/tasker_assistant_enabled BOOLEAN false
@@ -371,7 +378,8 @@ class PrefsInventoryTest {
         walking_aid_prefs/state_model_source STRING "local"
         walking_aid_prefs/tts_enabled BOOLEAN true
         walking_aid_prefs/safety_disclaimer_enabled BOOLEAN true
-        walking_aid_prefs/goal_question_enabled BOOLEAN true
+        walking_aid_prefs/sign_reader_enabled BOOLEAN true
+        walking_aid_prefs/ride_access_asked BOOLEAN false
         walking_aid_prefs/image_history_max_count INT 50
         walking_aid_prefs/custom_prompt STRING ""
         walking_aid_prefs/yolo_model_type STRING "yolo11"

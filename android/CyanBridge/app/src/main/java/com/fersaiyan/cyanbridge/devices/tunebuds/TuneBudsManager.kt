@@ -1,6 +1,7 @@
 package com.fersaiyan.cyanbridge.devices.tunebuds
 
 import android.content.Context
+import com.fersaiyan.cyanbridge.shared.devices.firmware.FirmwareBatteryRule
 import com.fersaiyan.cyanbridge.shared.prefs.AppPrefs
 import android.os.SystemClock
 import android.util.Log
@@ -15,8 +16,10 @@ import com.fersaiyan.cyanbridge.glasses.NativeGlassesPhotoCapture
 import com.fersaiyan.cyanbridge.shared.devices.DeviceClass
 import com.fersaiyan.cyanbridge.shared.devices.GlassesIdentity
 import com.fersaiyan.cyanbridge.shared.devices.tunebuds.TuneBudsAiPhotoListener
+import com.fersaiyan.cyanbridge.shared.devices.tunebuds.TuneBudsFileStartup
 import com.fersaiyan.cyanbridge.shared.devices.tunebuds.TuneBudsFota
 import com.fersaiyan.cyanbridge.shared.devices.tunebuds.TuneBudsProtocol
+import com.fersaiyan.cyanbridge.shared.devices.tunebuds.TuneBudsRtspStartup
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.withTimeoutOrNull
 import com.fersaiyan.cyanbridge.shared.devices.tunebuds.TuneBudsMediaCounts
@@ -305,7 +308,7 @@ class TuneBudsManager private constructor(context: Context) {
         session.awaitPendingMediaCounts()
         session.clearWifiState()
         TuneBudsFileStartup(session.frames, session::request).open(
-            2, ssid, "", timeoutMs = 150_000L, connectP2p = connect,
+            2, ssid, "", timeoutMs = 150_000L, connect = connect,
         )
     }
 
@@ -468,6 +471,9 @@ class TuneBudsManager private constructor(context: Context) {
         onProgress: (Long, Long) -> Unit,
     ): TuneBudsFota.Outcome = operationMutex.withLock {
         if (!client.isConnected) return@withLock TuneBudsFota.Outcome.Failed("TuneBuds Bluetooth is not connected")
+        // Every way to this update passes here: nothing is sent below the minimum or with an unknown level.
+        val battery = if (runCatching { session.requestBattery() }.isSuccess) session.state.value.batteryPercent else null
+        FirmwareBatteryRule.check(battery)?.let { return@withLock TuneBudsFota.Outcome.Failed(it) }
         TuneBudsFota(session).push(image, md5Prefix, version, onProgress)
     }
 

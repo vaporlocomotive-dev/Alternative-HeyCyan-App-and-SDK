@@ -11,6 +11,7 @@ class DashboardSessionPolicyTest {
         GlassesDashboardAction.Scan,
         GlassesDashboardAction.Reconnect,
         GlassesDashboardAction.Disconnect,
+        GlassesDashboardAction.PairGlassesAudio,
         GlassesDashboardAction.SelectMeetingTimer(1),
         GlassesDashboardAction.StartMeetingCapture,
         GlassesDashboardAction.StopMeetingCapture,
@@ -19,6 +20,7 @@ class DashboardSessionPolicyTest {
         GlassesDashboardAction.SetAiWakeWordRoute(AiWakeWordRoute.entries.first()),
         GlassesDashboardAction.SelectImageThumbnailQuality(1),
         GlassesDashboardAction.SetGeminiLiveImageDelay(2),
+        GlassesDashboardAction.SetLiveVideoQuality(null),
         GlassesDashboardAction.RefreshRecordingSettings,
         GlassesDashboardAction.SetWearingDetection(true),
         GlassesDashboardAction.SetVideoRecordingDuration(30),
@@ -86,6 +88,7 @@ class DashboardSessionPolicyTest {
         "SubmitFirmwarePatchRequest",
         "SelectImageThumbnailQuality",
         "SetGeminiLiveImageDelay",
+        "SetLiveVideoQuality",
         "SetAiWakeWordRoute",
         "DismissFirmwarePatchRequest",
         "MetaSendDiagnostics",
@@ -126,6 +129,7 @@ class DashboardSessionPolicyTest {
         GlassesDashboardAction.Scan,
         GlassesDashboardAction.Reconnect,
         GlassesDashboardAction.Disconnect,
+        GlassesDashboardAction.PairGlassesAudio,
         is GlassesDashboardAction.SelectMeetingTimer,
         GlassesDashboardAction.StartMeetingCapture,
         GlassesDashboardAction.StopMeetingCapture,
@@ -134,6 +138,7 @@ class DashboardSessionPolicyTest {
         is GlassesDashboardAction.SetAiWakeWordRoute,
         is GlassesDashboardAction.SelectImageThumbnailQuality,
         is GlassesDashboardAction.SetGeminiLiveImageDelay,
+        is GlassesDashboardAction.SetLiveVideoQuality,
         GlassesDashboardAction.RefreshRecordingSettings,
         is GlassesDashboardAction.SetWearingDetection,
         is GlassesDashboardAction.SetVideoRecordingDuration,
@@ -200,7 +205,7 @@ class DashboardSessionPolicyTest {
     @Test
     fun everyDashboardActionIsListedOnce() {
         allActions.forEach(::requireListed)
-        assertEquals(73, allActions.size)
+        assertEquals(75, allActions.size)
         assertEquals(allActions.size, allActions.map { it.name() }.toSet().size)
     }
 
@@ -256,6 +261,19 @@ class DashboardSessionPolicyTest {
                     "${action.name()} during $session",
                     expected,
                     DashboardSessionPolicy.isAllowedDuring(action, session),
+                )
+            }
+        }
+    }
+
+    @Test
+    fun theMessageOfAnEndedUpdateClosesDuringTheNextSession() {
+        listOf(GlassesSession.MEDIA_SYNC, GlassesSession.LIVE_PREVIEW, GlassesSession.OTA).forEach { session ->
+            FamilyFirmwareCommand.entries.forEach { command ->
+                assertEquals(
+                    command == FamilyFirmwareCommand.DISMISS,
+                    DashboardSessionPolicy.isAllowedDuring(GlassesDashboardAction.FamilyFirmware(command), session),
+                    "$command during $session",
                 )
             }
         }

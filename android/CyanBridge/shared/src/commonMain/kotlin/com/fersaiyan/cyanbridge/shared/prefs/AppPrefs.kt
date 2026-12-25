@@ -56,6 +56,9 @@ object AppPrefs {
          */
         val mediaSyncFlow: PrefValue<GlassesSyncFlow?> = optionalString("media_sync_flow")
             .map(GlassesSyncFlow::fromStoredName) { it?.name }
+
+        /** HeyCyan live stream quality (LiveVideoProfile.encode); absent keeps the glasses' own. Debug builds only. */
+        val heyCyanLiveQuality = optionalString("heycyan_live_quality")
     }
 
     /**
@@ -184,6 +187,9 @@ object AppPrefs {
          */
         val firmwareOfferSnoozedUntil = longFamily("fw_offer_snooze_*", 0L)
 
+        /** HeyCyan camera chip version last read from these glasses (`*` = normalized MAC; reader: glasses/HeyCyanCameraVersions). */
+        val cameraFirmware = stringFamily("camera_fw_*", "")
+
         /**
          * The controls walkthrough was offered for these glasses and answered or dismissed, so it is not
          * offered again (`*` = normalized MAC; reader: glasses/guide/GlassesControlsGuideService).
@@ -213,6 +219,9 @@ object AppPrefs {
         /** "Remind me later" (or dismissed): when (epoch ms) and for which update; asked again at a later update after 14 days. */
         val ratePromptSnoozedAt = long("rate_prompt_snoozed_at", 0L)
         val ratePromptSnoozedVersion = string("rate_prompt_snoozed_version", "")
+
+        /** iPhone: the version whose update was opened from the app; Apple's rating card is asked for once it runs. */
+        val rateAfterUpdateTo = string("rate_after_update_to", "")
     }
 
     /**
@@ -269,6 +278,9 @@ object AppPrefs {
 
         /** A MetaRegistrationPath name: the path Meta AI took on the last registration. */
         val recordedPath = string("recorded_path", "UNKNOWN")
+
+        /** The user confirmed on the Meta setup that they are at least 18 (Terms of Use); required to register. */
+        val ageConfirmed = boolean("age_confirmed", false)
     }
 
     /** Expanded sections of Settings (reader: ui/SettingsDestination); `*` is the section key. */

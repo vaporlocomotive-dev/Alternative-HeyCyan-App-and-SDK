@@ -8,7 +8,6 @@ import android.widget.Toast
 import com.fersaiyan.cyanbridge.shared.ai.RelayStreamException
 import androidx.core.content.ContextCompat
 import com.fersaiyan.cyanbridge.agent.ProSubscriptionAiPrefs
-import com.fersaiyan.cyanbridge.ai.image.ExternalAssistantAutomationInspector
 import com.fersaiyan.cyanbridge.ai.image.GlassesQuestionTestHooks
 import com.fersaiyan.cyanbridge.ai.image.ImageQuestionSource
 import com.fersaiyan.cyanbridge.ai.image.ImageQuestionSourcePolicy
@@ -33,6 +32,7 @@ import com.fersaiyan.cyanbridge.shared.assistant.VisionReply
 import com.fersaiyan.cyanbridge.shared.assistant.VisionReplyPolicy
 import com.fersaiyan.cyanbridge.shared.settings.AgentProviderType
 import com.fersaiyan.cyanbridge.shared.settings.QuestionRoutingMode
+import com.fersaiyan.cyanbridge.shared.assistant.QuestionProblem
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -75,7 +75,7 @@ internal class ImageQuestionFlow(
     private val startLocalAgent: (goal: String) -> Unit = {},
     /** A new glasses photo for a `[camera]` follow-up (VoiceQuestionFlow.requestDecisionPhoto). */
     private val requestDecisionPhoto: () -> CompletableDeferred<String?> = { CompletableDeferred(null) },
-) {
+) : QuestionPhotoReceiver {
     /** A voice question routed to the camera (Classic ANALYZE_IMAGE): asked again with the photo. */
     @Volatile var pendingVoiceImageQuestion: String? = null
 
@@ -156,11 +156,11 @@ internal class ImageQuestionFlow(
         synchronized(photoLock) { decisionPhotoSink.also { decisionPhotoSink = null } }?.complete(null)
     }
 
-    fun startParallelAudioQuestionIfEligible(offerSpokenQuestion: Boolean, settleMs: Long = 500L) {
+    override fun startParallelAudioQuestionIfEligible(offerSpokenQuestion: Boolean, settleMs: Long) {
         // Gemini Live handles voice continuously after the session is listening.
         // Skipping the recorded Ask window here keeps local/tasker/
         // non-Live Pro (e.g. gemini 3.7 flash) parallel behavior unchanged while
-        // Live takes a photo and shows Initializing Live instead.
+        // Live takes a photo and says "Starting Live" instead.
         if (live.isRoutedForImageQuestion()) {
             cancelParallelAudioQuestion()
             capture().pendingOfferSpokenQuestion = false
@@ -209,7 +209,7 @@ internal class ImageQuestionFlow(
         ).show()
     }
 
-    fun clearPendingVoiceImageQuestion(sourceTag: String) {
+    override fun clearPendingVoiceImageQuestion(sourceTag: String) {
         if (sourceTag == VOICE_REQUEST_TAG) {
             pendingVoiceImageQuestion = null
         }
@@ -259,7 +259,7 @@ internal class ImageQuestionFlow(
         return true
     }
 
-    fun onImageReadyForQuestion(
+    override fun onImageReadyForQuestion(
         imagePath: String,
         source: ImageQuestionSource,
         transferDurationMs: Long,
@@ -293,9 +293,8 @@ internal class ImageQuestionFlow(
         if (metrics == null) {
             pendingVoiceImageQuestion = null
             Log.e("AIHijack", "Image file is missing or invalid: $imagePath (${imageFile.length()} bytes)")
-            env.runOnUiThread {
-                Toast.makeText(context, "Image transfer was incomplete. Please try again.", Toast.LENGTH_LONG).show()
-            }
+            cancelParallelAudioQuestion()
+            env.tellUser(QuestionProblem.PHOTO_TRANSFER) { foreground.finish() }
             return
         }
 
@@ -303,13 +302,8 @@ internal class ImageQuestionFlow(
         if (ageMs > MAX_IMAGE_AGE_MS || ageMs < 0) {
             pendingVoiceImageQuestion = null
             Log.w("AIHijack", "Image too old: age=${ageMs / 1000}s, path=$imagePath")
-            env.runOnUiThread {
-                Toast.makeText(
-                    context,
-                    "Image is ${ageMs / 60000} min old — too old to use.",
-                    Toast.LENGTH_LONG,
-                ).show()
-            }
+            cancelParallelAudioQuestion()
+            env.tellUser(QuestionProblem.PHOTO_TRANSFER) { foreground.finish() }
             return
         }
 
@@ -381,15 +375,19 @@ internal class ImageQuestionFlow(
                 withContext(Dispatchers.Main) { runDecisionPhotoQuestion(CompletableDeferred(imagePath), recording, source, decided) }
                 return@launch
             }
+            var followUpsHeard = 0
             fun offerFollowUp() {
+                // "Continue conversation" is off, or enough in a row (SpokenFollowUps.MAX_IN_A_ROW).
+                val followUps = com.fersaiyan.cyanbridge.shared.assistant.SpokenFollowUps
+                if (!followUps.enabled() || followUpsHeard++ >= followUps.MAX_IN_A_ROW) return
                 // The follow-up window is part of the question: listening plugins stay paused until it closes.
                 val pauseKey = com.fersaiyan.cyanbridge.plugins.PluginQuestionPause.acquireFollowUp()
                 env.scope.launch {
                     try {
-                        delay(500L)
                         val followUp = microphone.capture(
                             timeoutMs = FOLLOW_UP_LISTENING_TIMEOUT_MS,
                             cue = ImageQuestionDefaults.followUpCueForLanguage(ImageQuestionPreferences.get(env.context).appLanguageTag),
+                            followUp = true,
                         )
                         val error = followUp.error
                         if (error != null) {
@@ -410,11 +408,13 @@ internal class ImageQuestionFlow(
                     }
                 }
             }
-            // External assistant apps own response playback and their own conversation UI.
+            // External assistant apps own response playback and their own conversation UI. They get the photo and
+            // text; a recording without a transcript must not send the photo to the in-app model instead.
+            if (externalAutomation) captured?.audioPath?.let { File(it).delete() }
             triggerAssistantImageQuery(
                 imagePath = imagePath,
                 userQuestion = initialQuestion,
-                audioPath = captured?.audioPath,
+                audioPath = captured?.audioPath.takeUnless { externalAutomation },
                 source = source,
                 onReplySpoken = if (externalAutomation) null else ::offerFollowUp,
             )
@@ -437,6 +437,8 @@ internal class ImageQuestionFlow(
         if (now - lastImageQueryAtMs < 5000) {
             audioPath?.let { File(it).delete() }
             Log.w("AIHijack", "Image query debounced (last was ${now - lastImageQueryAtMs}ms ago)")
+            // Its capture started the foreground work; a question still running keeps it.
+            if (!imageQueryInProgress.get()) foreground.finish()
             return false
         }
 
@@ -523,10 +525,8 @@ internal class ImageQuestionFlow(
         val externalReason = if (audioPath == null) external.imageAutomationUnsupportedReason() else null
         if (externalReason != null) {
             audioPath?.let { File(it).delete() }
-            Toast.makeText(context, externalReason, Toast.LENGTH_LONG).show()
-            if (external.usesExternalAssistantUi() && ExternalAssistantAutomationInspector.inspect(context).phoneLocked) {
-                speaker.speak(externalReason)
-            }
+            env.runOnUiThread { Toast.makeText(context, externalReason, Toast.LENGTH_LONG).show() }
+            speaker.speak(externalReason)
             imageQueryInProgress.set(false)
             foreground.finish()
             return
@@ -559,7 +559,7 @@ internal class ImageQuestionFlow(
             )
         } catch (error: Exception) {
             Log.e("AIHijack", "Failed to hand image to external assistant: ${error.message}", error)
-            Toast.makeText(context, "Could not start the phone-assistant image question.", Toast.LENGTH_LONG).show()
+            env.tellUser(QuestionProblem.PHOTO_NOT_SHARED, external.selectedImageAutomationTarget().label)
         } finally {
             imageQueryInProgress.set(false)
             foreground.finish()
