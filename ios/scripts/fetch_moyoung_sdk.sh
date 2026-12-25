@@ -12,7 +12,7 @@ set -euo pipefail
 
 PLUGIN_VERSION="1.3.6"
 PLUGIN_SHA256="4d2aaf0360c64af6b67f959460fff6bda808de207c27cd775961841f9be22dc3"
-SWIFT_PROTOBUF_TAG="1.29.0"
+SWIFT_PROTOBUF_TAG="1.44.0"
 AFNETWORKING_TAG="4.0.1"
 MIN_IOS="17.2"
 
@@ -34,22 +34,24 @@ for framework in CRPSmartGlasses SpeexKit JL_HashPair JL_OTALib JLLogHelper MZEn
     cp -R "$WORK/plugin/ios/Frameworks/$framework.framework" "$DEST/"
 done
 
-# 2. SwiftProtobuf as a dynamic framework (the version the SDK was built against).
-if [[ ! -d "$WORK/swift-protobuf/.git" ]]; then
-    git clone --depth 1 --branch "$SWIFT_PROTOBUF_TAG" https://github.com/apple/swift-protobuf.git "$WORK/swift-protobuf"
+# 2. SwiftProtobuf as a dynamic framework (resilient ABI-compatible build; requires Swift 6.2+ / Xcode 26+).
+SWIFT_PROTOBUF_DIR="$WORK/swift-protobuf-$SWIFT_PROTOBUF_TAG"
+if [[ ! -d "$SWIFT_PROTOBUF_DIR/.git" ]]; then
+    git clone --depth 1 --branch "$SWIFT_PROTOBUF_TAG" https://github.com/apple/swift-protobuf.git "$SWIFT_PROTOBUF_DIR"
 fi
 PB="$DEST/SwiftProtobuf.framework"
 rm -rf "$PB" && mkdir -p "$PB/Modules/SwiftProtobuf.swiftmodule"
 SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
 xcrun --sdk iphoneos swiftc \
     -target "arm64-apple-ios$MIN_IOS" -sdk "$SDK_PATH" \
-    -module-name SwiftProtobuf -parse-as-library -O -whole-module-optimization \
-    -enable-library-evolution -swift-version 5 \
+    -package-name SwiftProtobuf -module-name SwiftProtobuf -parse-as-library -O -whole-module-optimization \
+    -enable-library-evolution -swift-version 6 \
+    -DBinaryDelimitedStreams -DFieldMaskUtilities \
     -emit-library -o "$PB/SwiftProtobuf" \
     -emit-module-path "$PB/Modules/SwiftProtobuf.swiftmodule/arm64-apple-ios.swiftmodule" \
     -emit-module-interface-path "$PB/Modules/SwiftProtobuf.swiftmodule/arm64-apple-ios.swiftinterface" \
     -Xlinker -install_name -Xlinker @rpath/SwiftProtobuf.framework/SwiftProtobuf \
-    "$WORK"/swift-protobuf/Sources/SwiftProtobuf/*.swift
+    "$SWIFT_PROTOBUF_DIR"/Sources/SwiftProtobuf/*.swift
 /usr/libexec/PlistBuddy -c "Clear dict" \
     -c "Add :CFBundleExecutable string SwiftProtobuf" \
     -c "Add :CFBundleIdentifier string org.swift.protobuf.SwiftProtobuf" \
