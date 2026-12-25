@@ -1,7 +1,7 @@
-// Opens and runs LiteRT 2.4.0 models by handle. Kotlin (shared/src/iosMain/.../litert/IosLiteRtModels.kt) decides which
+// Opens and runs LiteRT 2.5.0 models by handle. Kotlin (shared/src/iosMain/.../litert/IosLiteRtModels.kt) decides which
 // file, accelerator and precision; this only talks to LiteRT. The settings are the ones measured on Google Device Run
 // iPhones with ios/LiteRtGpuBench (2026-11-27): Metal accelerator found without extra environment options, GPU
-// options passed as the "gpu_options" TOML payload (the Swift package has no GpuOptions type in 2.4.0).
+// options passed as the "gpu_options" TOML payload (the Swift package has no GpuOptions type in 2.5.0).
 
 import Foundation
 import LiteRT

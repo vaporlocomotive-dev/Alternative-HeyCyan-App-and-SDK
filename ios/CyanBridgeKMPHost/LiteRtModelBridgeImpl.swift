@@ -2,7 +2,7 @@ import CyanBridgeShared
 import CyanLiteRtModels
 import Foundation
 
-/// Runs the LiteRT models (YOLO11n, PP-OCRv6, WeSpeaker, Parakeet) for the shared `LiteRtModelBridge` with LiteRT 2.4.0
+/// Runs the LiteRT models (YOLO11n, PP-OCRv6, WeSpeaker, Parakeet) for the shared `LiteRtModelBridge` with LiteRT 2.5.0
 /// (ios/LiteRtModels). The shared Kotlin code (IosLiteRtModels) picks, downloads and verifies the files.
 final class LiteRtModelBridgeImpl: NSObject, LiteRtModelBridge {
     static let shared = LiteRtModelBridgeImpl()
