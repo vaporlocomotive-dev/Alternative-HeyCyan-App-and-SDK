@@ -1484,7 +1484,7 @@ internal class GlassesMediaSyncCoordinator(
 
             var content: String? = null
             p2pNetwork.httpGet(URL(url), 10000, 30000) { stream, _ ->
-                content = stream.bufferedReader().use { it.readText() }
+                content = GlassesMediaLibrary.readAllBytes(stream, maxBytes = 4 * 1024 * 1024).decodeToString()
             }
 
             coroutineContext.ensureActive()
@@ -1599,6 +1599,11 @@ internal class GlassesMediaSyncCoordinator(
                 lines.forEach { line ->
                     val trimmedLine = line.trim()
                     if (trimmedLine.isNotEmpty()) {
+                        if (!com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isSafeFilename(trimmedLine)) {
+                            otherFiles++
+                            Log.w("DataDownload", "Skipping unsafe filename in media.config")
+                            return@forEach
+                        }
                         when {
                             trimmedLine.endsWith(".jpg", ignoreCase = true) ||
                                 trimmedLine.endsWith(".jpeg", ignoreCase = true) -> {

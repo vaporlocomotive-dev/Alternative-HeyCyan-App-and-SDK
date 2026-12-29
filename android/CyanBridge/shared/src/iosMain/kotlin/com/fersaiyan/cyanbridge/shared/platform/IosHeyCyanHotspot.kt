@@ -3,6 +3,7 @@ package com.fersaiyan.cyanbridge.shared.platform
 import com.fersaiyan.cyanbridge.shared.devices.UnitMac
 import com.fersaiyan.cyanbridge.shared.glasses.AqcHotspotProtocol
 import com.fersaiyan.cyanbridge.shared.network.GlassesWifiNotify
+import com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
@@ -92,15 +93,14 @@ internal object HeyCyanHotspotPlan {
     fun ipCandidates(qcsdkIp: String?, notifiedIp: String?, guessedGateway: String?): List<String> {
         val candidates = mutableListOf<String>()
         val reported = qcsdkIp?.trim()?.takeIf { it.isNotEmpty() }
-        reported?.split('.')?.mapNotNull { it.toIntOrNull() }?.takeIf { it.size == 4 }?.let { octets ->
-            if (octets[0] in PRIVATE_FIRST_OCTETS) candidates += reported
-            if (octets[1] in PRIVATE_FIRST_OCTETS) candidates += (octets.drop(1) + octets[0]).joinToString(".")
+        reported?.let(::ipv4Octets)?.let { octets ->
+            if (UrlSecurityPolicy.isRfc1918(octets)) candidates += reported
+            val rotated = intArrayOf(octets[1], octets[2], octets[3], octets[0])
+            if (UrlSecurityPolicy.isRfc1918(rotated)) candidates += rotated.joinToString(".")
         }
-        notifiedIp?.trim()?.takeIf(::isIpv4)?.let { candidates += it }
+        notifiedIp?.trim()?.takeIf(UrlSecurityPolicy::isRfc1918PrivateIpv4)?.let { candidates += it }
         candidates += DEFAULT_GLASSES_IPS
-        // As reported, after the known-good forms (the old candidate order): sequential probes try it last.
-        reported?.let { candidates += it }
-        guessedGateway?.takeIf(::isIpv4)?.let { candidates += it }
+        guessedGateway?.trim()?.takeIf(UrlSecurityPolicy::isRfc1918PrivateIpv4)?.let { candidates += it }
         return candidates.distinct()
     }
 
@@ -120,15 +120,5 @@ internal object HeyCyanHotspotPlan {
         return network.joinToString(".")
     }
 
-    private val PRIVATE_FIRST_OCTETS = setOf(10, 172, 192)
-
-    private fun isIpv4(value: String): Boolean = ipv4Octets(value) != null
-
-    private fun ipv4Octets(value: String): IntArray? {
-        val parts = value.trim().split('.')
-        if (parts.size != 4) return null
-        val octets = parts.map { it.toIntOrNull() ?: return null }
-        if (octets.any { it !in 0..255 }) return null
-        return octets.toIntArray()
-    }
+    private fun ipv4Octets(value: String): IntArray? = UrlSecurityPolicy.parseIpv4Octets(value)
 }

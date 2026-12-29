@@ -200,9 +200,8 @@ internal class GlassesGuideRepository(
         }
 
         fun isAllowedAssetUrl(url: String): Boolean {
-            val parsed = runCatching { URL(url) }.getOrNull() ?: return false
-            if (parsed.host.isNullOrBlank()) return false
-            return parsed.protocol.equals("https", ignoreCase = true) || allowsDebugLocalHttp(url)
+            return com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isPublicHttpsUrl(url) ||
+                allowsDebugLocalHttp(url)
         }
     }
 }
@@ -234,7 +233,8 @@ internal class HttpGuideTransport(private val context: Context) : GuideTransport
                 when (val status = conn.responseCode) {
                     HttpURLConnection.HTTP_NOT_MODIFIED -> GuideHttpResult.NotModified
                     HttpURLConnection.HTTP_OK -> {
-                        val body = conn.inputStream.bufferedReader().use { it.readText() }
+                        val body = readBoundedUtf8(conn.inputStream, MAX_GUIDE_BYTES)
+                            ?: return GuideHttpResult.Failed("too large")
                         if (body.length > MAX_GUIDE_CHARS) GuideHttpResult.Failed("too large")
                         else GuideHttpResult.Ok(body, conn.getHeaderField("ETag")?.trim()?.takeIf { it.isNotEmpty() })
                     }
@@ -249,6 +249,9 @@ internal class HttpGuideTransport(private val context: Context) : GuideTransport
     }
 
     override fun download(url: String, target: File): Boolean {
+        if (!GlassesGuideRepository.isAllowedAssetUrl(url)) {
+            return false
+        }
         val tmp = File(target.parentFile, target.name + ".part")
         return try {
             val conn = URL(url).openConnection() as HttpURLConnection
@@ -282,8 +285,23 @@ internal class HttpGuideTransport(private val context: Context) : GuideTransport
         }
     }
 
+    private fun readBoundedUtf8(input: java.io.InputStream, maxBytes: Int): String? {
+        val out = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(8 * 1024)
+        input.use { stream ->
+            while (true) {
+                val read = stream.read(buffer)
+                if (read <= 0) break
+                if (out.size() + read > maxBytes) return null
+                out.write(buffer, 0, read)
+            }
+        }
+        return out.toByteArray().decodeToString()
+    }
+
     private companion object {
         const val MAX_GUIDE_CHARS = 512 * 1024
+        const val MAX_GUIDE_BYTES = 512 * 1024
         const val MAX_ASSET_BYTES = 4L * 1024L * 1024L
     }
 }

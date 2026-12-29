@@ -2,6 +2,7 @@ package com.fersaiyan.cyanbridge.plugins.orallesion
 
 import android.content.Context
 import com.fersaiyan.cyanbridge.shared.plugins.orallesion.OralLesionBenchCase
+import com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.zip.ZipEntry
@@ -26,10 +27,13 @@ internal class OralLesionBenchStore(context: Context) {
         photos.mkdirs()
         var saved = case
         if (photoPath != null && case.photoFile.isEmpty()) {
+            require(UrlSecurityPolicy.isSafeFilename(case.caseId)) { "Unsafe caseId" }
             val source = File(photoPath)
             val ext = source.extension.lowercase().takeIf { it in setOf("jpg", "jpeg", "png", "webp") } ?: "jpg"
             val name = "${case.caseId}.$ext"
-            source.copyTo(File(photos, name), overwrite = false)
+            val target = File(photos, name)
+            require(target.canonicalFile.parentFile == photos.canonicalFile) { "Unsafe photo path" }
+            source.copyTo(target, overwrite = false)
             saved = case.copy(photoFile = "photos/$name")
         }
         val rows = readStrict().filterNot { it.caseId == saved.caseId } + saved
@@ -39,7 +43,13 @@ internal class OralLesionBenchStore(context: Context) {
 
     fun delete(caseId: String) = synchronized(LOCK) {
         val rows = readStrict()
-        rows.firstOrNull { it.caseId == caseId }?.photoFile?.takeIf { it.isNotEmpty() }?.let { File(dir, it).delete() }
+        rows.firstOrNull { it.caseId == caseId }?.photoFile?.takeIf { it.isNotEmpty() }?.let { rel ->
+            val candidate = File(dir, rel)
+            val inside = runCatching {
+                candidate.canonicalPath.startsWith(photos.canonicalPath + File.separator)
+            }.getOrDefault(false)
+            if (inside) candidate.delete()
+        }
         write(rows.filterNot { it.caseId == caseId })
     }
 

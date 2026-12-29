@@ -3,6 +3,7 @@ package com.fersaiyan.cyanbridge.agent
 import android.content.Context
 import com.fersaiyan.cyanbridge.BuildConfig
 import com.fersaiyan.cyanbridge.ai.router.AiProviderPrefs
+import com.fersaiyan.cyanbridge.shared.ai.OpenAiCompatible
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -19,7 +20,10 @@ object ProSubscriptionVerifier {
         val message: String,
     )
 
-    private val client = OkHttpClient()
+    private val client = OkHttpClient.Builder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
 
     fun localStatus(context: Context, nowMs: Long = System.currentTimeMillis()): Result {
         val subscribed = ProSubscriptionPrefs.isSubscribed(context)
@@ -63,6 +67,9 @@ object ProSubscriptionVerifier {
         }
 
         return runCatching {
+            require(OpenAiCompatible.isCredentialTransportAllowed(url)) {
+                "Refusing to verify subscription over public cleartext HTTP"
+            }
             val payload = JSONObject()
                 .put("purchase_token", token)
                 .put("package_name", context.packageName)

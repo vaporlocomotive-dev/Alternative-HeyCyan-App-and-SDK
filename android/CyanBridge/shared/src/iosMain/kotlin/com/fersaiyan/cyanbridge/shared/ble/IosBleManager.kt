@@ -546,6 +546,7 @@ class IosBleManager : BleManager {
 
 @OptIn(ExperimentalForeignApi::class)
 private fun NSData.toByteArray(): ByteArray {
+    if (length == 0uL || length > Int.MAX_VALUE.toULong()) return ByteArray(0)
     val pointer = bytes ?: return ByteArray(0)
     return pointer.readBytes(length.toInt())
 }

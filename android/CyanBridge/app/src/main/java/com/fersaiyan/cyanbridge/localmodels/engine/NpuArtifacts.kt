@@ -85,7 +85,11 @@ internal object NpuArtifacts {
 internal object NpuArtifactDownloader {
     private const val TAG = "NpuArtifactDownloader"
     private val client by lazy {
-        OkHttpClient.Builder().connectTimeout(30, TimeUnit.SECONDS).readTimeout(2, TimeUnit.MINUTES).build()
+        OkHttpClient.Builder()
+            .followSslRedirects(false)
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(2, TimeUnit.MINUTES)
+            .build()
     }
 
     fun isInstalled(target: File, artifact: NpuArtifacts.Artifact): Boolean =
@@ -103,6 +107,9 @@ internal object NpuArtifactDownloader {
         onProgress: (Int) -> Unit = {},
     ): File {
         prefetchRuntime(context, cancelled)
+        require(com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isHttpsUrl(artifact.url)) {
+            "NPU model download URL must use HTTPS"
+        }
         if (isInstalled(target, artifact)) return target
         target.parentFile?.mkdirs()
         val partial = File(target.parentFile, "${target.name}.part")

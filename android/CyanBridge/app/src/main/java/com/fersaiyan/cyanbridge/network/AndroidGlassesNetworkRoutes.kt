@@ -142,8 +142,8 @@ class AndroidGlassesNetworkRoutes(context: Context) {
                 .socketFactory(localAddressBoundSocketFactory(localAddress))
                 .connectTimeout(connectTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
                 .readTimeout(readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
-                .followRedirects(true)
-                .followSslRedirects(true)
+                .followRedirects(false)
+                .followSslRedirects(false)
                 .build()
         } catch (_: Exception) {
             null

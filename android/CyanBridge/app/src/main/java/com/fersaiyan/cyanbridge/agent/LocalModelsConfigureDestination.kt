@@ -51,7 +51,9 @@ class LocalModelsConfigureDestination : NavScreen() {
                 is OpenModelTest -> startActivity(
                     AppRoute.LOCAL_MODEL_TEST.intent(this).putExtra(LocalModelTestDestination.EXTRA_MODEL_ID, effect.modelId),
                 )
-                is OpenModelSource -> startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(effect.url)))
+                is OpenModelSource -> if (com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isHttpOrHttpsUrl(effect.url)) {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(effect.url.trim())))
+                }
                 RequestStudioPermissions -> PluginVoicePermissions.ensure(activity) { viewModel.saveStudioBridge() }
                 // The download runs either way; without the permission its progress notification is hidden.
                 RequestDownloadNotifications -> if (!com.fersaiyan.cyanbridge.ui.hasNotificationPermission(this)) {

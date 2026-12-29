@@ -56,6 +56,11 @@ expect class PlatformHttpClient() {
     fun close()
 }
 
+/** Cap on response bodies any transport reads into memory (a hostile relay must not OOM the app). */
+object HttpResponseCap {
+    const val MAX_BYTES = 8L * 1024 * 1024
+}
+
 data class HttpResponse(
     val statusCode: Int,
     val headers: Map<String, List<String>>,

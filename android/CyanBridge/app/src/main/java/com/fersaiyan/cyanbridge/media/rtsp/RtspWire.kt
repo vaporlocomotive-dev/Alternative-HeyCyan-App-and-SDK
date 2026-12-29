@@ -43,6 +43,7 @@ internal fun readRtspMessage(input: InputStream, first: Int = input.read()): Rts
             line.append(byte.toChar())
         }
     }
+    if (lines.isEmpty()) throw IOException("Empty RTSP message")
     val headers = RtspMessage(lines)
     val size = headers.header("Content-Length")?.let {
         it.toIntOrNull()?.takeIf { count -> count in 0..1_048_576 }

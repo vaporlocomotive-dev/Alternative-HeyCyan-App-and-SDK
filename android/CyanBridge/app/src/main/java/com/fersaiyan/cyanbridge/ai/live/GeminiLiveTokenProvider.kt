@@ -298,12 +298,16 @@ internal object LiveTokenResponses {
     fun parse(json: JSONObject, requestedMode: String): LiveTokenConfig {
         val expiresAt = Instant.parse(json.getString("expire_time")).toEpochMilli()
         val served = json.optString("mode").trim().lowercase().ifBlank { LiveTokenModes.PRIVATE }
+        val websocketUrl = json.getString("websocket_url")
+        check(com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isWssUrl(websocketUrl)) {
+            "Live token response has an insecure websocket_url"
+        }
         // The server returns a BidiGenerateContentConstrained URL carrying only the short-lived
         // access_token. No long-lived Google API key is sent to Android.
         return LiveTokenConfig(
             token = json.getString("token"),
             model = json.getString("model"),
-            websocketUrl = json.getString("websocket_url"),
+            websocketUrl = websocketUrl,
             expiresAtMs = expiresAt,
             reservationId = json.getString("reservation_id"),
             authorizationHeader = null,

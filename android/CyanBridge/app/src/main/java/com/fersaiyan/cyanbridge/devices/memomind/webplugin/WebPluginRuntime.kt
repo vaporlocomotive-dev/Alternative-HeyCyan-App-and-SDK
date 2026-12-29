@@ -112,7 +112,9 @@ class WebPluginRuntime(
         webView.webChromeClient = Chrome()
         WebViewCompat.addWebMessageListener(webView, BRIDGE_OBJECT, setOf(plugin.origin)) { _, message, sourceOrigin, isMainFrame, _ ->
             val data = message.data
-            if (destroyed || !isMainFrame || sourceOrigin.toString() != plugin.origin || data == null) return@addWebMessageListener
+            if (destroyed || !isMainFrame || sourceOrigin.toString() != plugin.origin || data == null || data.length > WebPluginContract.MAX_REQUEST_BYTES) {
+                return@addWebMessageListener
+            }
             host.onMessage(data)
         }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
@@ -189,13 +191,13 @@ class WebPluginRuntime(
     private inner class Client : WebViewClient() {
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
             val url = request.url
-            if (url.scheme == "https" && url.host == plugin.host) return servePackage(request)
-            if (network && (url.scheme == "https" || url.scheme == "http")) return null
+            if (isPluginOrigin(url)) return servePackage(request)
+            if (network && WebPluginNetworkPolicy.isAllowedExternalRequest(url)) return null
             return refused()
         }
 
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
-            !(request.url.scheme == "https" && request.url.host == plugin.host)
+            !isPluginOrigin(request.url)
 
         override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
             if (!isPluginUrl(url)) return
@@ -220,34 +222,34 @@ class WebPluginRuntime(
 
         override fun onGeolocationPermissionsShowPrompt(origin: String?, callback: GeolocationPermissions.Callback) =
             callback.invoke(origin, false, false)
+
+        override fun onShowFileChooser(
+            webView: WebView?,
+            filePathCallback: android.webkit.ValueCallback<Array<Uri>>?,
+            fileChooserParams: FileChooserParams?,
+        ): Boolean = false
+
+        override fun onCreateWindow(
+            view: WebView?,
+            isDialog: Boolean,
+            isUserGesture: Boolean,
+            resultMsg: android.os.Message?,
+        ): Boolean = false
     }
 
-    private fun isPluginUrl(url: String?) = url != null && Uri.parse(url).let { it.scheme == "https" && it.host == plugin.host }
+    private fun isPluginOrigin(url: Uri?): Boolean =
+        url != null && url.scheme == "https" && url.host == plugin.host && (url.port == -1 || url.port == 443)
+
+    private fun isPluginUrl(url: String?) = url != null && isPluginOrigin(Uri.parse(url))
 
     private fun servePackage(request: WebResourceRequest): WebResourceResponse {
         if (request.method != "GET") return refused()
         val path = request.url.path?.removePrefix("/").orEmpty().ifEmpty { plugin.manifest.entry }
         val file = store.payloadFile(plugin, path) ?: return response(404, "text/plain", ByteArray(0))
         val mime = mimeType(path)
-        val headers = mutableMapOf(
-            "Cache-Control" to "no-store",
-            "X-Content-Type-Options" to "nosniff",
-            "Referrer-Policy" to "no-referrer",
-        )
-        if (mime == "text/html") headers["Content-Security-Policy"] = contentSecurityPolicy()
-        return WebResourceResponse(mime, if (mime.startsWith("text/") || mime.endsWith("javascript") || mime.endsWith("json")) "utf-8" else null,
+        val headers = WebPluginNetworkPolicy.packageResponseHeaders(network = network, playback = playback)
+        return WebResourceResponse(mime, if (mime.startsWith("text/") || mime.endsWith("javascript") || mime.endsWith("json") || mime.endsWith("svg+xml")) "utf-8" else null,
             200, "OK", headers, file.inputStream())
-    }
-
-    private fun contentSecurityPolicy(): String {
-        val media = when {
-            !playback -> "'none'"
-            network -> "'self' data: blob: https:"
-            else -> "'self' data: blob:"
-        }
-        val base = "default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'; " +
-            "media-src $media; form-action 'none'; base-uri 'self'; frame-ancestors 'none'"
-        return if (network) "$base; connect-src * data: blob:; img-src * data: blob:" else "$base; connect-src 'self' data: blob:"
     }
 
     private fun refused() = response(403, "text/plain", ByteArray(0))
@@ -316,5 +318,36 @@ class WebPluginRuntime(
             "txt", "md" -> "text/plain"
             else -> "application/octet-stream"
         }
+    }
+}
+
+/** Origin/network and CSP rules for sandboxed MemoMind Web plugins (extracted for unit tests). */
+internal object WebPluginNetworkPolicy {
+    fun contentSecurityPolicy(network: Boolean, playback: Boolean): String {
+        val media = when {
+            !playback -> "'none'"
+            network -> "'self' data: blob: https:"
+            else -> "'self' data: blob:"
+        }
+        val base = "default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'; " +
+            "media-src $media; form-action 'none'; base-uri 'self'; frame-ancestors 'none'"
+        return if (network) "$base; connect-src https: data: blob:; img-src https: data: blob:" else "$base; connect-src 'self' data: blob:"
+    }
+
+    /** Applied to every package response (including SVG/XML) so no navigable asset can escape CSP. */
+    fun packageResponseHeaders(network: Boolean, playback: Boolean): Map<String, String> = mapOf(
+        "Cache-Control" to "no-store",
+        "X-Content-Type-Options" to "nosniff",
+        "Referrer-Policy" to "no-referrer",
+        "Content-Security-Policy" to contentSecurityPolicy(network = network, playback = playback),
+    )
+
+    fun isAllowedExternalRequest(uri: Uri?): Boolean {
+        val raw = uri?.toString() ?: return false
+        if (!com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isHttpsUrl(raw)) return false
+        val host = uri.host?.trim()?.lowercase()?.trimEnd('.').orEmpty()
+        if (host.isEmpty()) return false
+        if (com.fersaiyan.cyanbridge.plugins.mentra.MiniappHttpSecurityPolicy.isDisallowedHost(host)) return false
+        return true
     }
 }

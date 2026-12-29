@@ -67,14 +67,18 @@ object TaskerAgentContract {
     }
 
     private const val MIN_IMAGE_BYTES = 16
+    const val MAX_OBSERVATION_NODES = 400
+    const val MAX_OBSERVATION_JSON_CHARS = 512 * 1024
 
     fun observationFromJson(raw: String): LocalAgentObservation {
+        require(raw.length <= MAX_OBSERVATION_JSON_CHARS) { "Observation JSON exceeds size limit" }
         val json = JSONObject(raw)
         val packageName = json.optString("package_name").takeIf { it.isNotBlank() }
         val textSummary = json.optString("text_summary").takeIf { it.isNotBlank() }
         val nodesJson = json.optJSONArray("nodes") ?: JSONArray()
-        val nodes = buildList {
-            for (i in 0 until nodesJson.length()) {
+        val nodeCount = minOf(nodesJson.length(), MAX_OBSERVATION_NODES)
+        val nodes = buildList(nodeCount) {
+            for (i in 0 until nodeCount) {
                 val node = nodesJson.optJSONObject(i) ?: continue
                 val bounds = node.optJSONObject("bounds")
                 add(

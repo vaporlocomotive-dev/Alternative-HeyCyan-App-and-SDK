@@ -20,6 +20,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -136,15 +137,15 @@ class MiniappUiWebView(
     private inner class Client : WebViewClient() {
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
             val url = request.url
-            if (url.scheme == "https" && url.host == app.host) return servePackage(request)
-            if (url.scheme == "https" || url.scheme == "http") return null
+            if (isMiniappOrigin(url)) return servePackage(request)
+            if (MiniappUiSecurityPolicy.isAllowedExternalSubresource(url)) return null
             return response(403, ByteArray(0))
         }
 
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             val url = request.url
-            if (url.scheme == "https" && url.host == app.host) return false
-            if (request.isForMainFrame && (url.scheme == "https" || url.scheme == "http")) {
+            if (isMiniappOrigin(url)) return false
+            if (request.isForMainFrame && request.hasGesture() && UrlSecurityPolicy.isHttpOrHttpsUrl(url.toString())) {
                 runCatching { view.context.startActivity(Intent(Intent.ACTION_VIEW, url).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
             }
             return true
@@ -158,19 +159,36 @@ class MiniappUiWebView(
         }
     }
 
+    private fun isMiniappOrigin(url: Uri?): Boolean =
+        url != null && url.scheme == "https" && url.host == app.host && (url.port == -1 || url.port == 443)
+
     private class Chrome : WebChromeClient() {
         override fun onPermissionRequest(request: PermissionRequest) = request.deny()
 
         override fun onGeolocationPermissionsShowPrompt(origin: String?, callback: GeolocationPermissions.Callback) =
             callback.invoke(origin, false, false)
+
+        override fun onShowFileChooser(
+            webView: WebView?,
+            filePathCallback: android.webkit.ValueCallback<Array<Uri>>?,
+            fileChooserParams: FileChooserParams?,
+        ): Boolean = false
+
+        override fun onCreateWindow(
+            view: WebView?,
+            isDialog: Boolean,
+            isUserGesture: Boolean,
+            resultMsg: android.os.Message?,
+        ): Boolean = false
     }
 
     private fun servePackage(request: WebResourceRequest): WebResourceResponse {
         if (request.method != "GET" && request.method != "HEAD") return response(405, ByteArray(0))
-        val path = Uri.decode(request.url.encodedPath.orEmpty()).removePrefix("/").ifEmpty { app.manifest.uiEntry.orEmpty() }
+        val path = MiniappUiSecurityPolicy.decodeServedPath(request.url)?.removePrefix("/")
+            ?.ifEmpty { app.manifest.uiEntry.orEmpty() } ?: return response(404, ByteArray(0))
         val file = store.payloadFile(app, path) ?: return response(404, ByteArray(0))
         val mime = mimeType(path)
-        val headers = mapOf("Cache-Control" to "no-store", "X-Content-Type-Options" to "nosniff", "Referrer-Policy" to "no-referrer")
+        val headers = MiniappUiSecurityPolicy.packageResponseHeaders()
         val textual = mime.startsWith("text/") || mime.endsWith("javascript") || mime.endsWith("json") || mime.endsWith("svg+xml")
         return WebResourceResponse(mime, if (textual) "utf-8" else null, 200, "OK", headers, file.inputStream())
     }
@@ -210,5 +228,36 @@ class MiniappUiWebView(
             "txt", "md" -> "text/plain"
             else -> "application/octet-stream"
         }
+    }
+}
+
+/** CSP and subresource SSRF policy for Mentra miniapp UI WebViews. */
+internal object MiniappUiSecurityPolicy {
+    /**
+     * Blocks cleartext http: and ws: WebSockets (which Android WebView does not pass to
+     * shouldInterceptRequest) across every served document including HTML and SVG.
+     */
+    const val CONTENT_SECURITY_POLICY =
+        "default-src 'self' https: data: blob: 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'; " +
+            "connect-src 'self' https: wss: data: blob:; " +
+            "form-action 'none'; base-uri 'self'; frame-ancestors 'none'"
+
+    fun packageResponseHeaders(): Map<String, String> = mapOf(
+        "Cache-Control" to "no-store",
+        "X-Content-Type-Options" to "nosniff",
+        "Referrer-Policy" to "no-referrer",
+        "Content-Security-Policy" to CONTENT_SECURITY_POLICY,
+    )
+
+    /** Decodes the served path, or null when the page smuggles a malformed escape (a 404 beats a crash). */
+    fun decodeServedPath(url: Uri): String? =
+        runCatching { Uri.decode(url.encodedPath.orEmpty()) }.getOrNull()
+
+    fun isAllowedExternalSubresource(uri: Uri?): Boolean {
+        val raw = uri?.toString() ?: return false
+        if (!UrlSecurityPolicy.isHttpsUrl(raw)) return false
+        val host = uri.host?.trim()?.lowercase()?.trimEnd('.').orEmpty()
+        if (host.isEmpty()) return false
+        return !MiniappHttpSecurityPolicy.isDisallowedHost(host)
     }
 }

@@ -126,8 +126,13 @@ object SafKnowledgeRepository {
         .sortedByDescending { it.lastModified }
         .toList()
 
-    fun readObsidianNote(context: Context, uri: Uri): String =
-        readText(context.contentResolver, uri) ?: error("Could not read this Obsidian note.")
+    internal fun isAllowedDocumentUri(uri: Uri?): Boolean =
+        uri != null && uri.scheme.equals(ContentResolver.SCHEME_CONTENT, ignoreCase = true)
+
+    fun readObsidianNote(context: Context, uri: Uri): String {
+        require(isAllowedDocumentUri(uri)) { "Obsidian note URI must use content://." }
+        return readText(context.contentResolver, uri) ?: error("Could not read this Obsidian note.")
+    }
 
     fun scanImportInbox(context: Context, treeUri: Uri): List<SafEntry> =
         listTree(context.contentResolver, treeUri, DocumentsContract.getTreeDocumentId(treeUri))
@@ -188,6 +193,9 @@ object SafKnowledgeRepository {
                 fileName,
             ) ?: error("Could not create the note in the Obsidian vault.")
         } else {
+            require(isAllowedDocumentUri(target) && target.authority == treeUri.authority) {
+                "Obsidian note target does not belong to the connected vault."
+            }
             val currentName = queryDisplayName(resolver, target)
             if (currentName != null && !currentName.equals(fileName, ignoreCase = false)) {
                 target = DocumentsContract.renameDocument(resolver, target, fileName) ?: target

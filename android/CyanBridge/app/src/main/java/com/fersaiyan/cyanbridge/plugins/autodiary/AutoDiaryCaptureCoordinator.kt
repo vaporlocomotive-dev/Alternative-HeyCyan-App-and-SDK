@@ -7,6 +7,7 @@ import com.fersaiyan.cyanbridge.localagent.memory.LocalAgentMemoryRoomIndex
 import com.fersaiyan.cyanbridge.localagent.memory.LocalAgentMemoryStore
 import com.fersaiyan.cyanbridge.localagent.tasker.TaskerAgentBridge
 import com.fersaiyan.cyanbridge.localagent.tasker.TaskerAgentContract
+import com.fersaiyan.cyanbridge.localagent.tasker.TaskerBroadcastSenderPolicy
 import com.fersaiyan.cyanbridge.memoryvault.MemoryModeManager
 import com.fersaiyan.cyanbridge.memoryvault.MemoryVaultBootstrap
 import com.fersaiyan.cyanbridge.memoryvault.VaultLockStateManager
@@ -47,6 +48,10 @@ object AutoDiaryCaptureCoordinator {
         val preflight = preflight(appContext)
         if (preflight != null) return preflight
 
+        if (!TaskerBroadcastSenderPolicy.isAcceptableJsonPayload(payload)) {
+            return CaptureResult(false, "invalid_tasker_payload_bounds")
+        }
+
         val observation = runCatching {
             TaskerAgentContract.observationFromJson(payload)
         }.getOrElse {
@@ -59,6 +64,9 @@ object AutoDiaryCaptureCoordinator {
             .orEmpty()
         if (packageName.isBlank()) {
             return CaptureResult(false, "observation_package_missing")
+        }
+        if (!TaskerBroadcastSenderPolicy.isValidAndroidPackageName(packageName)) {
+            return CaptureResult(false, "invalid_observation_package")
         }
 
         // User-selected exclusions live in Tasker so CyanBridge never needs package inventory
@@ -75,7 +83,7 @@ object AutoDiaryCaptureCoordinator {
         }
 
         MemoryVaultBootstrap.ensureInitialized(appContext)
-        val timestamp = observation.createdAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+        val timestamp = TaskerBroadcastSenderPolicy.sanitizeTimestampMs(observation.createdAtMs)
         LocalAgentMemoryStore.appendScreenCapture(
             context = appContext,
             packageName = packageName,
@@ -113,7 +121,7 @@ object AutoDiaryCaptureCoordinator {
         val lines = LinkedHashSet<String>()
 
         fun add(raw: String?) {
-            raw.orEmpty()
+            TaskerBroadcastSenderPolicy.sanitizeControlChars(raw.orEmpty())
                 .lineSequence()
                 .map { it.trim() }
                 .filter { it.isNotBlank() }

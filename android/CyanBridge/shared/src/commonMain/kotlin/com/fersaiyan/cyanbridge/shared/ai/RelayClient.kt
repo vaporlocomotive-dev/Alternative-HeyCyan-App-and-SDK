@@ -296,11 +296,12 @@ class RelayClient(
     ): RelayTranscript {
         val bytes = audio.read()
         require(bytes.size <= TRANSCRIBE_MAX_BYTES) { "Audio chunk is ${bytes.size} bytes; the relay takes $TRANSCRIBE_MAX_BYTES" }
+        val url = endpoint("/api/pro/transcribe")
         val response = transport.execute(
             HttpRequest(
                 method = "POST",
-                url = endpoint("/api/pro/transcribe"),
-                headers = mapOf("Content-Type" to "application/json; charset=utf-8") + settings.headers,
+                url = url,
+                headers = mapOf("Content-Type" to "application/json; charset=utf-8") + safeHeadersFor(url),
                 body = buildJsonObject {
                     put("filename", audio.filename)
                     put("audioBase64", Base64.encode(bytes))
@@ -469,7 +470,7 @@ class RelayClient(
                     headers = mapOf(
                         "Content-Type" to "application/json; charset=utf-8",
                         "Accept" to RelayEventStream.CONTENT_TYPE,
-                    ) + settings.headers + settings.takeReplyHeaders() + followUp,
+                    ) + safeHeadersFor(url, settings.headers + settings.takeReplyHeaders() + followUp),
                     body = payload.toString(),
                     connectTimeoutMs = CONNECT_TIMEOUT_MS,
                     readTimeoutMs = READ_TIMEOUT_MS,
@@ -504,12 +505,21 @@ class RelayClient(
         PlatformLogger.i(TAG, "Relay reply /$endpoint asked=$asked served: ${servedModelSummary(reply)} | ${first}done $doneMs ms")
     }
 
+    private fun safeHeadersFor(url: String, headers: Map<String, String> = settings.headers): Map<String, String> {
+        if (OpenAiCompatible.isCredentialTransportAllowed(url)) return headers
+        return headers.filterKeys { key ->
+            !key.equals("Authorization", ignoreCase = true) &&
+                !key.startsWith("X-Relay-", ignoreCase = true) &&
+                !key.startsWith("X-Free-Cloud-", ignoreCase = true)
+        }
+    }
+
     private suspend fun postJson(url: String, payload: JsonObject, extraHeaders: Map<String, String> = emptyMap()): JsonObject {
         val response = transport.execute(
             HttpRequest(
                 method = "POST",
                 url = url,
-                headers = mapOf("Content-Type" to "application/json; charset=utf-8") + settings.headers + extraHeaders,
+                headers = mapOf("Content-Type" to "application/json; charset=utf-8") + safeHeadersFor(url, settings.headers + extraHeaders),
                 body = payload.toString(),
                 connectTimeoutMs = CONNECT_TIMEOUT_MS,
                 readTimeoutMs = READ_TIMEOUT_MS,

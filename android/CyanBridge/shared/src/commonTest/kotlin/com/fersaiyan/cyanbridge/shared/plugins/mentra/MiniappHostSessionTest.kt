@@ -219,5 +219,98 @@ class MiniappHostSessionTest {
         assertTrue(refused is MiniappDispatchException && refused.code == "NOT_IMPLEMENTED")
     }
 
+    @Test
+    fun runtimeBridgeAndSessionRejectUnsafeUrlsMethodsHeadersAndOversizedBodies() {
+        val h = Harness()
+        val delivered = mutableListOf<String>()
+        val bridge = MiniappRuntimeBridge(
+            h.session,
+            MiniappKeyValueStore(null) {},
+            object : MiniappRuntimePlatform {
+                override fun randomBytes(count: Int) = ByteArray(count)
+                override suspend fun http(request: MiniappHttpRequest) = error("should not execute")
+            },
+            CoroutineScope(Dispatchers.Unconfined),
+            delivered::add,
+        )
+
+        // Unsupported HTTP method
+        bridge.dispatch("fetch", "request", """{"args":[{"url":"https://example.com/a","method":"TRACE"}],"reqId":"m1"}""")
+        assertTrue(delivered.last().contains("INVALID_METHOD"))
+
+        // CRLF header injection
+        bridge.dispatch(
+            "fetch",
+            "request",
+            """{"args":[{"url":"https://example.com/a","method":"GET","headers":{"X-Test":"ok\r\nEvil: 1"}}],"reqId":"h1"}""",
+        )
+        assertTrue(delivered.last().contains("INVALID_HEADERS"))
+
+        // Malformed URL with whitespace/backslash
+        bridge.dispatch("fetch", "request", """{"args":[{"url":"https://example.com\\evil","method":"GET"}],"reqId":"u1"}""")
+        assertTrue(delivered.last().contains("INVALID_URL"))
+
+        // Oversized base64 request body
+        val hugeBody = "A".repeat((MiniappRuntimeBridge.MAX_FETCH_REQUEST_BYTES / 3 + 10) * 4)
+        bridge.dispatch(
+            "fetch",
+            "request",
+            """{"args":[{"url":"https://example.com/upload","method":"POST","bodyBase64":"$hugeBody"}],"reqId":"b1"}""",
+        )
+        assertTrue(delivered.last().contains("PAYLOAD_TOO_LARGE"))
+
+        // miniapp_open_url rejects malformed http(s) URLs with backslashes or control chars
+        h.send("""{"type":"miniapp_open_url","url":"https://example.com\\evil"}""", "o1")
+        assertEquals("miniapp_request_result", h.last().type)
+        assertEquals("false", h.last()["ok"]!!.jsonPrimitive.content)
+        h.send("""{"type":"miniapp_open_url","url":"https://example.com/ok"}""", "o2")
+        assertEquals("miniapp_request_result", h.last().type)
+        assertEquals("true", h.last()["ok"]!!.jsonPrimitive.content)
+
+        // Oversized dispatch arguments are refused before JSON parsing.
+        val oversizedDispatch = runCatching {
+            bridge.dispatch("localStorage", "setItem", "a".repeat(MiniappRuntimeBridge.MAX_DISPATCH_ARGS_CHARS + 1))
+        }.exceptionOrNull()
+        assertTrue(oversizedDispatch is MiniappDispatchException && oversizedDispatch.code == "PAYLOAD_TOO_LARGE")
+
+        // Oversized background envelopes are dropped before JSON parsing.
+        val beforeBg = h.background.size
+        h.session.onBackgroundMessage("x".repeat(MiniappHostSession.MAX_BACKGROUND_MESSAGE_CHARS + 1))
+        assertEquals(beforeBg, h.background.size)
+    }
+
+    @Test
+    fun runtimeBridgeCapsConcurrentInFlightFetches() {
+        val h = Harness()
+        val delivered = mutableListOf<String>()
+        val gates = mutableListOf<kotlinx.coroutines.CompletableDeferred<MiniappHttpResponse>>()
+        val bridge = MiniappRuntimeBridge(
+            h.session,
+            MiniappKeyValueStore(null) {},
+            object : MiniappRuntimePlatform {
+                override fun randomBytes(count: Int) = ByteArray(count)
+                override suspend fun http(request: MiniappHttpRequest): MiniappHttpResponse {
+                    val gate = kotlinx.coroutines.CompletableDeferred<MiniappHttpResponse>()
+                    gates += gate
+                    return gate.await()
+                }
+            },
+            CoroutineScope(Dispatchers.Unconfined),
+            delivered::add,
+        )
+        repeat(MiniappRuntimeBridge.MAX_IN_FLIGHT_FETCHES) { idx ->
+            bridge.dispatch("fetch", "request", """{"args":[{"url":"https://example.com/$idx","method":"GET"}],"reqId":"r$idx"}""")
+        }
+        assertEquals(MiniappRuntimeBridge.MAX_IN_FLIGHT_FETCHES, gates.size)
+        // One more exceeds the concurrency cap immediately.
+        bridge.dispatch("fetch", "request", """{"args":[{"url":"https://example.com/overflow","method":"GET"}],"reqId":"rOver"}""")
+        assertTrue(delivered.last().contains("RATE_LIMITED"))
+        // Completing one frees a slot for subsequent fetches.
+        gates.first().complete(MiniappHttpResponse(200, "OK", emptyMap(), byteArrayOf()))
+        bridge.dispatch("fetch", "request", """{"args":[{"url":"https://example.com/after","method":"GET"}],"reqId":"rAfter"}""")
+        assertEquals(MiniappRuntimeBridge.MAX_IN_FLIGHT_FETCHES + 1, gates.size)
+        gates.drop(1).forEach { it.complete(MiniappHttpResponse(200, "OK", emptyMap(), byteArrayOf())) }
+    }
+
     private fun kotlinx.serialization.json.JsonPrimitive.contentOrNullValue(): String? = if (this is kotlinx.serialization.json.JsonNull) null else content
 }

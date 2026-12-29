@@ -118,12 +118,16 @@ internal object CheckoutOffersClient {
         .connectTimeout(3, TimeUnit.SECONDS)
         .readTimeout(3, TimeUnit.SECONDS)
         .callTimeout(4, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
         .build()
 
     fun fetch(context: Context): ProCheckoutOffers {
         val token = ProSubscriptionServerPrefs.getApiToken(context).trim()
         val base = AiProviderPrefs.getRelayBaseUrl(context).trim().trimEnd('/')
-        if (token.isBlank() || !(base.startsWith("https://") || base.startsWith("http://"))) return ProCheckoutOffers()
+        if (token.isBlank() || !com.fersaiyan.cyanbridge.shared.ai.OpenAiCompatible.isCredentialTransportAllowed(base)) {
+            return ProCheckoutOffers()
+        }
         return runCatching {
             val request = Request.Builder()
                 .url("$base/api/pro/play-offers")

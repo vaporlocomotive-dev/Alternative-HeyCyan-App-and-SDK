@@ -1,11 +1,13 @@
 package com.fersaiyan.cyanbridge.ai.router
 
+import com.fersaiyan.cyanbridge.shared.ai.OpenAiCompatible
 import com.fersaiyan.cyanbridge.shared.ai.RelayEventStream
 import com.fersaiyan.cyanbridge.shared.diagnostics.DiagnosticEvents
 import com.fersaiyan.cyanbridge.shared.diagnostics.DiagnosticSubsystem
 import com.fersaiyan.cyanbridge.shared.platform.HttpRequest
 import com.fersaiyan.cyanbridge.shared.platform.HttpResponse
 import com.fersaiyan.cyanbridge.shared.platform.HttpTransport
+import com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import okhttp3.ConnectionPool
@@ -27,6 +29,10 @@ object UrlConnectionHttpTransport : HttpTransport {
     /** Shared pool; per-request timeouts come from [withTimeouts], which reuses this pool. */
     internal val client: OkHttpClient = OkHttpClient.Builder()
         .connectionPool(ConnectionPool(5, 5, TimeUnit.MINUTES))
+        // API and relay transports must not follow redirects automatically so Authorization,
+        // tickets, and cookies can never cross origins or downgrade from HTTPS to HTTP.
+        .followRedirects(false)
+        .followSslRedirects(false)
         .build()
 
     override suspend fun execute(request: HttpRequest): HttpResponse {
@@ -62,8 +68,16 @@ object UrlConnectionHttpTransport : HttpTransport {
         .build()
 
     private fun call(request: HttpRequest): Response {
+        require(UrlSecurityPolicy.isHttpOrHttpsUrl(request.url)) {
+            "Refusing non-HTTP(S) request URL"
+        }
+        val headers = if (OpenAiCompatible.isCredentialTransportAllowed(request.url)) {
+            request.headers
+        } else {
+            UrlSecurityPolicy.stripSensitiveHeaders(request.headers)
+        }
         val builder = Request.Builder().url(request.url)
-        request.headers.forEach { (name, value) -> builder.header(name, value) }
+        headers.forEach { (name, value) -> builder.header(name, value) }
         // No media type here: the caller's Content-Type header is sent as given.
         val body = request.body?.toByteArray(Charsets.UTF_8)?.toRequestBody(null)
             ?: if (request.method.uppercase() in BODY_METHODS) ByteArray(0).toRequestBody(null) else null

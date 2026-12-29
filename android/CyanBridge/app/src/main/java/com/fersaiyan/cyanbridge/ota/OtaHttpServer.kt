@@ -21,6 +21,8 @@ class OtaHttpServer(
     @Volatile
     private var activeClient: Socket? = null
     private var serveFile: File? = null
+    @Volatile
+    private var boundHost: String = "127.0.0.1"
 
     @Volatile
     private var running = false
@@ -35,6 +37,7 @@ class OtaHttpServer(
             stop()
         }
         val socket = bindSocket(bindAddress, retryAfterClose = restarting)
+        boundHost = bindAddress.trim().lowercase()
         serveFile = file
         serverSocket = socket
         running = true
@@ -133,22 +136,35 @@ class OtaHttpServer(
 
     private fun handleClient(socket: Socket, file: File) {
         try {
-            val input = socket.getInputStream().bufferedReader()
-            val requestLine = input.readLine() ?: return
-            // Drain remaining headers
-            while (true) {
-                val line = input.readLine()
-                if (line.isNullOrEmpty()) break
+            val rawHeaders = readBoundedHeaders(socket.getInputStream()) ?: return
+            val lines = rawHeaders.split("\r\n").filter { it.isNotEmpty() }
+            val requestLine = lines.firstOrNull() ?: return
+            val headerLines = lines.drop(1)
+            val hasForbiddenBrowserHeader = headerLines.any { line ->
+                val name = line.substringBefore(':').trim()
+                name.equals("Origin", ignoreCase = true) || name.startsWith("Sec-Fetch-", ignoreCase = true)
+            }
+            val hostHeader = headerLines.firstOrNull {
+                it.substringBefore(':').trim().equals("Host", ignoreCase = true)
+            }?.substringAfter(':')?.trim()
+            if (hasForbiddenBrowserHeader || (hostHeader != null && !isAllowedHost(hostHeader))) {
+                val resp = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                socket.getOutputStream().write(resp.toByteArray())
+                return
             }
 
-            if (requestLine.startsWith("GET /")) {
+            val parts = requestLine.split(' ')
+            val validGet = parts.size == 3 &&
+                parts[0] == "GET" &&
+                parts[1].startsWith("/") &&
+                (parts[2] == "HTTP/1.1" || parts[2] == "HTTP/1.0")
+            if (validGet) {
                 val out = socket.getOutputStream()
                 val header = buildString {
                     append("HTTP/1.1 200 OK\r\n")
                     append("Content-Type: application/octet-stream\r\n")
                     append("Content-Length: ${file.length()}\r\n")
                     append("Connection: close\r\n")
-                    append("Access-Control-Allow-Origin: *\r\n")
                     append("\r\n")
                 }
                 out.write(header.toByteArray())
@@ -175,10 +191,42 @@ class OtaHttpServer(
         }
     }
 
+    private fun readBoundedHeaders(input: java.io.InputStream): String? {
+        val sb = StringBuilder()
+        var lineCount = 0
+        var prev = -1
+        while (sb.length < MAX_HEADER_BYTES) {
+            val b = input.read()
+            if (b < 0) break
+            sb.append(b.toChar())
+            if (b == '\n'.code) {
+                lineCount++
+                if (lineCount > MAX_HEADER_LINES) return null
+                if (sb.endsWith("\r\n\r\n") || prev == '\n'.code) {
+                    return sb.toString().replace("\r\n", "\n").replace("\n", "\r\n")
+                }
+            }
+            prev = b
+        }
+        return null
+    }
+
+    private fun isAllowedHost(rawHost: String): Boolean {
+        val trimmed = rawHost.trim().lowercase()
+        if (trimmed.isEmpty() || '@' in trimmed) return false
+        if (trimmed.count { it == ':' } > 1) return false
+        val host = trimmed.substringBefore(':')
+        val portPart = if (':' in trimmed) trimmed.substringAfter(':') else null
+        if (portPart != null && portPart.toIntOrNull() != port) return false
+        return host == boundHost || host == "127.0.0.1" || host == "localhost"
+    }
+
     companion object {
         private const val TAG = "OtaHttpServer"
         private const val CLIENT_READ_TIMEOUT_MS = 10_000
         private const val BIND_RETRY_ATTEMPTS = 5
         private const val BIND_RETRY_DELAY_MS = 25L
+        private const val MAX_HEADER_BYTES = 8 * 1024
+        private const val MAX_HEADER_LINES = 64
     }
 }

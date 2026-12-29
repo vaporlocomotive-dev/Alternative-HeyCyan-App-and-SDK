@@ -1,5 +1,6 @@
 package com.fersaiyan.cyanbridge.shared.backup
 
+import com.fersaiyan.cyanbridge.shared.devices.memomind.webplugin.RawInflater
 import com.fersaiyan.cyanbridge.shared.persistence.ChatEntity
 import com.fersaiyan.cyanbridge.shared.persistence.ChatMessageEntity
 import com.fersaiyan.cyanbridge.shared.persistence.NoteEntity
@@ -45,6 +46,18 @@ data class BackupMessage(val role: String, val content: String, val createdAt: L
 /** A restored chat and its messages, ready for the chat repository. */
 data class RestoredChat(val chat: ChatEntity, val messages: List<ChatMessageEntity>)
 
+/** Verified and parsed contents of a backup ZIP, staged before any existing local data is cleared. */
+class ValidatedBackupImport(
+    val manifestText: String?,
+    val restoredChats: List<RestoredChat>,
+    val fromIos: Boolean,
+    val parsedPrefs: List<BackupPrefsFile>?,
+    val vaultSnapshot: VaultSnapshot?,
+    val notes: List<NoteEntity>,
+    val memoryFileCount: Int,
+    val recordingRelativePaths: List<String>,
+)
+
 /**
  * Android 2.6.1's local data backup (app/.../privacy/LocalDataBackupManager): a ZIP whose entries live under
  * `cyanbridge_backup_v1/`. iOS writes the same entries, plus `notes.json` for its notes (Android ignores unknown
@@ -64,6 +77,10 @@ object LocalDataBackupFormat {
     const val VERSION = 1
     const val PLATFORM_IOS = "ios"
     const val NEW_CHAT_TITLE = "New chat"
+    const val NOT_A_BACKUP = "The selected file is not a CyanBridge backup"
+    private const val MAX_RELATIVE_PATH_LENGTH = 512
+
+    private val JSON_ENTRIES = setOf(MANIFEST_ENTRY, CHATS_ENTRY, PREFS_ENTRY, VAULT_ENTRY, NOTES_ENTRY)
 
     internal val json = Json {
         ignoreUnknownKeys = true
@@ -71,11 +88,104 @@ object LocalDataBackupFormat {
         prettyPrint = true
     }
 
-    /** Android's isSafeRelativePath: relative, no empty or ".." segment. */
+    /** Android's isSafeRelativePath: relative, no empty, "." or ".." segment, no backslashes or control bytes. */
     fun isSafeRelativePath(path: String): Boolean {
-        if (path.isBlank()) return false
-        if (path.startsWith("/")) return false
-        return !path.split('/').any { it == ".." || it.isBlank() }
+        if (path.isBlank() || path.length > MAX_RELATIVE_PATH_LENGTH) return false
+        if (path.startsWith("/") || '\\' in path) return false
+        if (path.any { it.code < 0x20 || it.code == 0x7F }) return false
+        return !path.split('/').any { it == ".." || it == "." || it.isBlank() }
+    }
+
+    /**
+     * Validates entry count, per-entry and cumulative uncompressed byte caps, path safety, DEFLATE decompression,
+     * CRC-32 checksums, and JSON syntax of all target entries in [archive] before existing user data is cleared.
+     */
+    fun validateAndStageZip(
+        archive: ByteArray,
+        inflater: RawInflater,
+        nowMs: Long,
+        limits: BackupZipLimits = BackupZipLimits(),
+        onMemoryFile: (relativePath: String, content: ByteArray) -> Unit = { _, _ -> },
+        onRecordingFile: (relativePath: String, content: ByteArray) -> Unit = { _, _ -> },
+    ): ValidatedBackupImport {
+        val entries = BackupZipReader.entries(archive).filter { it.name.startsWith(ROOT) }
+        if (entries.isEmpty()) throw BackupFormatException(NOT_A_BACKUP)
+        BackupZipReader.validateEntries(entries, limits) { entry ->
+            if (entry.name in JSON_ENTRIES) limits.maxTextEntryBytes else limits.maxEntryBytes
+        }
+
+        val targetEntries = entries.filter { entry ->
+            val name = entry.name
+            when {
+                name in JSON_ENTRIES -> true
+                name.startsWith(MEMORY_PREFIX) -> {
+                    val relative = name.removePrefix(MEMORY_PREFIX)
+                    if (!isSafeRelativePath(relative)) throw BackupFormatException("Unsafe path in backup: $name")
+                    true
+                }
+                name.startsWith(RECORDINGS_PREFIX) -> {
+                    val relative = name.removePrefix(RECORDINGS_PREFIX)
+                    if (!isSafeRelativePath(relative)) throw BackupFormatException("Unsafe path in backup: $name")
+                    true
+                }
+                else -> false
+            }
+        }
+        if (targetEntries.isEmpty()) throw BackupFormatException(NOT_A_BACKUP)
+
+        var manifestText: String? = null
+        var chatsText: String? = null
+        var prefsText: String? = null
+        var vaultText: String? = null
+        var notesText: String? = null
+        var memoryFiles = 0
+        val recordingFiles = mutableListOf<String>()
+
+        fun readJsonText(entry: BackupZipEntry): String {
+            val text = BackupZipReader.read(archive, entry, inflater, limits.maxTextEntryBytes).decodeToString()
+            if (parseObject(text) == null) throw BackupFormatException("Corrupt backup entry ${entry.name}")
+            return text
+        }
+
+        for (entry in targetEntries) {
+            val name = entry.name
+            when {
+                name == MANIFEST_ENTRY -> manifestText = readJsonText(entry)
+                name == CHATS_ENTRY -> chatsText = readJsonText(entry)
+                name == PREFS_ENTRY -> prefsText = readJsonText(entry)
+                name == VAULT_ENTRY -> vaultText = readJsonText(entry)
+                name == NOTES_ENTRY -> notesText = readJsonText(entry)
+                name.startsWith(MEMORY_PREFIX) -> {
+                    val relative = name.removePrefix(MEMORY_PREFIX)
+                    onMemoryFile(relative, BackupZipReader.read(archive, entry, inflater, limits.maxEntryBytes))
+                    memoryFiles++
+                }
+                name.startsWith(RECORDINGS_PREFIX) -> {
+                    val relative = name.removePrefix(RECORDINGS_PREFIX)
+                    onRecordingFile(relative, BackupZipReader.read(archive, entry, inflater, limits.maxEntryBytes))
+                    recordingFiles += relative
+                }
+            }
+        }
+
+        val restoredChats = chatsText
+            ?.let { planChatRestore(parseChats(it), nowMs) }
+            .orEmpty()
+        val fromIos = manifestPlatform(manifestText) == PLATFORM_IOS
+        val parsedPrefs = prefsText?.let(BackupPrefsJson::parse)
+        val vaultSnapshot = vaultText?.let { VaultSnapshotCodec.decode(it, nowMs) }
+        val notes = notesText?.let { parseNotes(it, nowMs) }.orEmpty()
+
+        return ValidatedBackupImport(
+            manifestText = manifestText,
+            restoredChats = restoredChats,
+            fromIos = fromIos,
+            parsedPrefs = parsedPrefs,
+            vaultSnapshot = vaultSnapshot,
+            notes = notes,
+            memoryFileCount = memoryFiles,
+            recordingRelativePaths = recordingFiles,
+        )
     }
 
     // ── manifest.json ──

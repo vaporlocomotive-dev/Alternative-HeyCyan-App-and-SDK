@@ -58,13 +58,22 @@ object LocalAgentMemoryStore {
     }
 
     private const val USER_FACTS_FILE_NAME = "USER_FACTS.md"
+    private val ISO_DATE_PATTERN = Regex("^\\d{4}-\\d{2}-\\d{2}$")
+
+    internal fun safeDateFile(dir: File, date: String, extension: String): File {
+        val clean = date.trim()
+        require(ISO_DATE_PATTERN.matches(clean)) { "Invalid memory date key" }
+        val file = File(dir, "$clean.$extension")
+        require(file.canonicalFile.parentFile == dir.canonicalFile) { "Unsafe memory file path" }
+        return file
+    }
 
     fun userFactsFile(context: Context): File = File(baseDir(context), USER_FACTS_FILE_NAME)
 
     fun agentPersonaFile(context: Context): File = File(baseDir(context), "AGENT_PERSONA.md")
 
     fun userFactsCandidatesFileForDate(context: Context, date: String): File {
-        return File(userFactsCandidatesDir(context), "${date.trim()}.md")
+        return safeDateFile(userFactsCandidatesDir(context), date, "md")
     }
 
     fun dailyFactsIndexFile(context: Context): File = File(baseDir(context), "DAILY_FACTS.md")
@@ -82,19 +91,19 @@ object LocalAgentMemoryStore {
     }
 
     fun dailyFactsFileForDate(context: Context, date: String): File {
-        return File(dailyFactsDir(context), "${date.trim()}.md")
+        return safeDateFile(dailyFactsDir(context), date, "md")
     }
 
     fun confirmedDailyFactsFileForDate(context: Context, date: String): File {
-        return File(confirmedDailyFactsDir(context), "${date.trim()}.md")
+        return safeDateFile(confirmedDailyFactsDir(context), date, "md")
     }
 
     fun dailySummaryFileForDate(context: Context, date: String): File {
-        return File(dailySummariesDir(context), "${date.trim()}.md")
+        return safeDateFile(dailySummariesDir(context), date, "md")
     }
 
     fun dailyBulletsFileForDate(context: Context, date: String): File {
-        return File(dailyBulletsDir(context), "${date.trim()}.jsonl")
+        return safeDateFile(dailyBulletsDir(context), date, "jsonl")
     }
 
     fun listDailySummaryDatesDesc(context: Context, limit: Int = 30): List<String> {
@@ -221,7 +230,7 @@ object LocalAgentMemoryStore {
     }
 
     fun screenCaptureFileForDate(context: Context, date: String): File {
-        return File(screenDir(context), "${date.trim()}.jsonl")
+        return safeDateFile(screenDir(context), date, "jsonl")
     }
 
     fun appendScreenCapture(
@@ -319,6 +328,7 @@ object LocalAgentMemoryStore {
         if (!rel.startsWith("daily_summaries/")) return emptyList()
 
         val date = rel.substringAfterLast('/').removeSuffix(".md")
+        if (!ISO_DATE_PATTERN.matches(date)) return emptyList()
         val refs = mutableListOf<String>()
         refs += memoryRefForFile(context, confirmedDailyFactsFileForDate(context, date))
         refs += memoryRefForFile(context, screenCaptureFileForDate(context, date))

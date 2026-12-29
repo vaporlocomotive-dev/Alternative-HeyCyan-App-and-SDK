@@ -358,6 +358,39 @@ class GlassesRtspRelayTest {
         }
     }
 
+    @Test(timeout = 10_000)
+    fun rejectsBrowserHttpOriginAndDnsReboundRequests() {
+        FakeGlasses().use { glasses ->
+            val relay = GlassesRtspRelay("127.0.0.1", glasses.port, listenPort = 0)
+            val port = relay.start()
+            try {
+                fun sendRaw(raw: String): RtspMessage = Socket("127.0.0.1", port).use { socket ->
+                    socket.soTimeout = 2_000
+                    socket.getOutputStream().apply { write(raw.toByteArray()); flush() }
+                    readRtspMessage(socket.getInputStream())!!
+                }
+                val httpProbe = sendRaw("GET /live/ HTTP/1.1\r\nHost: 127.0.0.1:$port\r\n\r\n")
+                assertTrue(httpProbe.firstLine.contains("403"))
+
+                val withOrigin = sendRaw("DESCRIBE rtsp://127.0.0.1:$port/live/ RTSP/1.0\r\nCSeq: 1\r\nOrigin: https://evil.example\r\n\r\n")
+                assertTrue(withOrigin.firstLine.contains("403"))
+
+                val reboundHost = sendRaw("DESCRIBE rtsp://127.0.0.1:$port/live/ RTSP/1.0\r\nCSeq: 2\r\nHost: evil.example:$port\r\n\r\n")
+                assertTrue(reboundHost.firstLine.contains("403"))
+
+                val reboundUri = sendRaw("DESCRIBE rtsp://evil.example:$port/live/ RTSP/1.0\r\nCSeq: 3\r\n\r\n")
+                assertTrue(reboundUri.firstLine.contains("403"))
+
+                assertEquals(0, glasses.connections.get())
+            } finally { relay.stop() }
+        }
+    }
+
+    @Test(expected = IOException::class)
+    fun emptyRtspMessageIsRejectedCleanly() {
+        readRtspMessage(ByteArrayInputStream("\r\n".toByteArray()))
+    }
+
     private class TestViewer(port: Int) : AutoCloseable {
         val socket = Socket("127.0.0.1", port).apply { soTimeout = 3_000 }
         private val url = "rtsp://127.0.0.1:$port/live/"

@@ -143,11 +143,32 @@ class BackupZipEntry internal constructor(
     val isDirectory: Boolean get() = name.endsWith("/")
 }
 
+/** Size and entry-count caps enforced before allocating buffers or clearing existing local data. */
+data class BackupZipLimits(
+    val maxEntryBytes: Int = MAX_ENTRY_BYTES,
+    val maxTextEntryBytes: Int = MAX_TEXT_ENTRY_BYTES,
+    val maxTotalUncompressedBytes: Long = MAX_TOTAL_UNCOMPRESSED_BYTES,
+    val maxEntries: Int = MAX_RESTORED_ENTRIES,
+) {
+    init {
+        require(maxEntryBytes >= 0 && maxTextEntryBytes >= 0 && maxTotalUncompressedBytes >= 0L && maxEntries >= 0) {
+            "Backup ZIP limits must be non-negative"
+        }
+    }
+
+    companion object {
+        const val MAX_ENTRY_BYTES: Int = 64 * 1024 * 1024
+        const val MAX_TEXT_ENTRY_BYTES: Int = 32 * 1024 * 1024
+        const val MAX_TOTAL_UNCOMPRESSED_BYTES: Long = 256L * 1024 * 1024
+        const val MAX_RESTORED_ENTRIES: Int = 4_096
+    }
+}
+
 /**
  * Reads backups written by Android's `ZipOutputStream` (DEFLATE entries followed by data descriptors) and by
  * [BackupZipWriter]. Sizes and CRCs come from the central directory, so data descriptors need no parsing.
  * Encrypted entries and unknown compression methods are skipped; ZIP64 archives are refused; every entry that
- * is read is CRC-checked. Path safety is the caller's (LocalDataBackupFormat.isSafeRelativePath, as on Android).
+ * is read is size-checked and CRC-checked. Path safety is enforced by [LocalDataBackupFormat.isSafeRelativePath].
  */
 object BackupZipReader {
     private const val METHOD_STORED = 0
@@ -161,14 +182,22 @@ object BackupZipReader {
     /** The archive's files (directories and unreadable entries left out), in central directory order. */
     fun entries(archive: ByteArray): List<BackupZipEntry> {
         val end = findEnd(archive)
+        if (u16(archive, end + 4) != 0 || u16(archive, end + 6) != 0) {
+            throw BackupFormatException("Multi-disk backup archives are not supported")
+        }
         val count = u16(archive, end + 10)
+        if (u16(archive, end + 8) != count) {
+            throw BackupFormatException("Corrupt backup archive directory")
+        }
         val directorySize = u32(archive, end + 12)
         val directoryOffset = u32(archive, end + 16)
         val zip64 = end >= 20 && u32(archive, end - 20) == ZIP64_LOCATOR_SIGNATURE
         if (zip64 || count == 0xFFFF || directoryOffset == 0xFFFFFFFFL || directorySize == 0xFFFFFFFFL) {
             throw BackupFormatException("ZIP64 backups are not supported")
         }
-        if (directoryOffset + directorySize > end) throw BackupFormatException("Corrupt backup archive directory")
+        if (directoryOffset < 0L || directorySize < 0L || directoryOffset + directorySize > end.toLong()) {
+            throw BackupFormatException("Corrupt backup archive directory")
+        }
 
         val entries = mutableListOf<BackupZipEntry>()
         var cursor = directoryOffset.toInt()
@@ -201,25 +230,68 @@ object BackupZipReader {
         return entries
     }
 
-    /** The entry's content, inflated and CRC-checked. */
-    fun read(archive: ByteArray, entry: BackupZipEntry, inflater: RawInflater): ByteArray {
-        if (entry.size > Int.MAX_VALUE || entry.compressedSize > Int.MAX_VALUE) {
+    /**
+     * Verifies entry count, duplicate names, per-entry uncompressed size caps, and cumulative uncompressed size
+     * across [entries] before any payload buffer is allocated or any local user data is cleared.
+     */
+    fun validateEntries(
+        entries: List<BackupZipEntry>,
+        limits: BackupZipLimits = BackupZipLimits(),
+        maxBytesForEntry: (BackupZipEntry) -> Int = { limits.maxEntryBytes },
+    ) {
+        if (entries.size > limits.maxEntries) {
+            throw BackupFormatException("Backup archive has too many files (${entries.size}; max ${limits.maxEntries})")
+        }
+        var totalBytes = 0L
+        val seenNames = HashSet<String>(entries.size)
+        for (entry in entries) {
+            if (!seenNames.add(entry.name)) {
+                throw BackupFormatException("Duplicate backup entry ${entry.name}")
+            }
+            val entryCap = minOf(limits.maxEntryBytes, maxBytesForEntry(entry)).coerceAtLeast(0)
+            if (entry.size < 0L || entry.compressedSize < 0L || entry.size > entryCap.toLong()) {
+                throw BackupFormatException("${entry.name} is too large to restore")
+            }
+            if (entry.size > limits.maxTotalUncompressedBytes - totalBytes) {
+                throw BackupFormatException("Backup archive expands beyond the allowed size limit")
+            }
+            totalBytes += entry.size
+        }
+    }
+
+    /** The entry's content, size-capped, inflated and CRC-checked. */
+    fun read(
+        archive: ByteArray,
+        entry: BackupZipEntry,
+        inflater: RawInflater,
+        maxEntryBytes: Int = BackupZipLimits.MAX_ENTRY_BYTES,
+    ): ByteArray {
+        require(maxEntryBytes >= 0) { "Invalid maxEntryBytes: $maxEntryBytes" }
+        val effectiveCap = minOf(maxEntryBytes, BackupZipLimits.MAX_ENTRY_BYTES)
+        if (entry.size < 0L || entry.compressedSize < 0L ||
+            entry.size > effectiveCap.toLong() || entry.compressedSize > archive.size.toLong()
+        ) {
             throw BackupFormatException("${entry.name} is too large to restore")
         }
         val local = entry.localHeaderOffset
-        if (local + LOCAL_HEADER_SIZE > archive.size || u32(archive, local.toInt()) != LOCAL_HEADER_SIGNATURE) {
+        if (local < 0L || local + LOCAL_HEADER_SIZE > archive.size.toLong() ||
+            u32(archive, local.toInt()) != LOCAL_HEADER_SIGNATURE
+        ) {
             throw BackupFormatException("Corrupt backup entry ${entry.name}")
         }
         val nameLength = u16(archive, local.toInt() + 26)
         val extraLength = u16(archive, local.toInt() + 28)
         val dataStart = local + LOCAL_HEADER_SIZE + nameLength + extraLength
         val dataEnd = dataStart + entry.compressedSize
-        if (dataEnd > archive.size) throw BackupFormatException("Corrupt backup entry ${entry.name}")
+        if (dataStart < 0L || dataEnd < dataStart || dataEnd > archive.size.toLong()) {
+            throw BackupFormatException("Corrupt backup entry ${entry.name}")
+        }
+        if (entry.method == METHOD_STORED && entry.compressedSize != entry.size) {
+            throw BackupFormatException("Corrupt backup entry ${entry.name}")
+        }
         val stored = archive.copyOfRange(dataStart.toInt(), dataEnd.toInt())
         val content = when (entry.method) {
-            METHOD_STORED -> stored.also {
-                if (it.size.toLong() != entry.size) throw BackupFormatException("Corrupt backup entry ${entry.name}")
-            }
+            METHOD_STORED -> stored
             else -> runCatching { inflater.inflate(stored, entry.size.toInt()) }.getOrNull()
                 ?.takeIf { it.size.toLong() == entry.size }
                 ?: throw BackupFormatException("Corrupt backup entry ${entry.name}")

@@ -47,6 +47,10 @@ internal object IosGlassesVoiceStream {
     private const val MIN_SPEECH_RMS = 600.0
     /** No new audio for this long after it started: the stream stalled (2026-11-29, after a photo transfer). */
     private const val STALL_MS = 1_500L
+    /** Upper bound on a single PCM chunk delivered from BLE audio decode (64 KiB = 2 s at 16 kHz PCM16). */
+    private const val MAX_PCM_CHUNK_BYTES = 64 * 1024
+    /** Upper bound on buffered question audio (30 s at 16 kHz, well above MAX_MS). */
+    private const val MAX_BUFFERED_SAMPLES = SAMPLE_RATE * 30
 
     /** The attached glasses that stream their microphone (IosHeyCyanGlasses); null: none. */
     var bridge: (() -> VendorGlassesBridge?)? = null
@@ -74,9 +78,16 @@ internal object IosGlassesVoiceStream {
     /** PCM16 from the host while capturing. */
     fun onPcm(data: NSData) {
         if (!isCapturing) return
-        val bytes = ByteArray(data.length.toInt())
-        if (bytes.isNotEmpty()) bytes.usePinned { memcpy(it.addressOf(0), data.bytes, data.length) }
-        val count = bytes.size / 2
+        val rawLength = data.length
+        if (rawLength < 2uL || rawLength > MAX_PCM_CHUNK_BYTES.toULong()) return
+        val src = data.bytes ?: return
+        val remainingSamples = MAX_BUFFERED_SAMPLES - samples.size
+        if (remainingSamples <= 0) return
+        val byteLen = rawLength.toInt()
+        val bytes = ByteArray(byteLen)
+        bytes.usePinned { memcpy(it.addressOf(0), src, rawLength) }
+        val count = minOf(byteLen / 2, remainingSamples)
+        if (count <= 0) return
         for (i in 0 until count) {
             samples += ((bytes[2 * i].toInt() and 0xFF) or (bytes[2 * i + 1].toInt() shl 8)).toShort()
         }

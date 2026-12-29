@@ -29,30 +29,43 @@ object HeyCyanThumbnailFrames {
             bytes[bytes.size - 2] == 0xFF.toByte() && bytes[bytes.size - 1] == 0xD9.toByte()
 
     /** Joins the packets in order; [accept] says whether the picture is complete. */
-    class Assembler {
+    class Assembler(
+        private val maxBytes: Int = MAX_BYTES,
+        private val maxPackets: Int = MAX_PACKETS,
+    ) {
         private val parts = mutableListOf<ByteArray>()
+        private var size = 0
         var total = -1
             private set
         val nextIndex: Int get() = parts.size
 
-        /** True once every packet arrived; a packet out of order or of another picture throws. */
+        /** True once every packet arrived; a packet out of order, oversized, or of another picture throws. */
         fun accept(packet: Packet): Boolean {
             if (total < 0) {
-                require(packet.total > 0) { "the glasses reported no thumbnail packets" }
+                require(packet.total in 1..maxPackets) { "invalid thumbnail packet count ${packet.total}" }
                 total = packet.total
             }
             require(packet.total == total) { "packet count changed from $total to ${packet.total}" }
             if (packet.index < parts.size) return parts.size == total // a repeated packet
             require(packet.index == parts.size) { "expected packet ${parts.size}, got ${packet.index}" }
+            require(packet.data.size.toLong() + size.toLong() <= maxBytes.toLong()) {
+                "thumbnail exceeds maximum size of $maxBytes bytes"
+            }
             parts += packet.data
+            size += packet.data.size
             return parts.size == total
         }
 
         fun bytes(): ByteArray {
-            val out = ByteArray(parts.sumOf { it.size })
+            val out = ByteArray(size)
             var offset = 0
             parts.forEach { it.copyInto(out, offset); offset += it.size }
             return out
+        }
+
+        companion object {
+            const val MAX_BYTES = 4 * 1024 * 1024
+            const val MAX_PACKETS = 4096
         }
     }
 

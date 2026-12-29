@@ -195,10 +195,13 @@ object OggOpusWrapper {
         private var size = 0
 
         private fun ensure(extra: Int) {
-            if (size + extra <= buffer.size) return
-            var capacity = buffer.size * 2
-            while (capacity < size + extra) capacity *= 2
-            buffer = buffer.copyOf(capacity)
+            require(extra >= 0) { "Negative buffer growth: $extra" }
+            val needed = size.toLong() + extra.toLong()
+            require(needed <= Int.MAX_VALUE.toLong()) { "Ogg output buffer overflow" }
+            if (needed <= buffer.size.toLong()) return
+            var capacity = buffer.size.toLong() * 2L
+            while (capacity < needed) capacity *= 2L
+            buffer = buffer.copyOf(capacity.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
         }
 
         fun byte(value: Int) {

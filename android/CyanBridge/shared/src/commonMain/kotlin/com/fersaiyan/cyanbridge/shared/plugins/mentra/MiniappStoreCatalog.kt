@@ -99,11 +99,12 @@ object MiniappStoreCatalog {
         )
     }
 
-    /** HTTPS, bounded, no whitespace and no userinfo in the authority. */
+    /** Public HTTPS domain only: bounded, no userinfo, no IP literals or local/private names. */
     private fun isPublicHttps(url: String): Boolean {
-        if (!url.startsWith("https://") || url.length > 2_048 || url.any { it.isWhitespace() }) return false
+        if (url.length > 2_048 || !com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isHttpsUrl(url)) return false
         val authority = url.substring("https://".length).substringBefore('/').substringBefore('?').substringBefore('#')
-        return authority.isNotEmpty() && '@' !in authority
+        val host = authority.substringBefore(':').lowercase().trimEnd('.')
+        return MiniappSource.registrableDomain(host) != null
     }
 
     private fun JsonObject.string(key: String): String? =

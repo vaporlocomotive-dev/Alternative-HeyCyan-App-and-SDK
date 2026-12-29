@@ -1154,7 +1154,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (!AppRoute.isLauncherReentry(intent)) handleOwnIntent(intent)
+        if (!AppRoute.isLauncherReentry(this, intent)) handleOwnIntent(intent)
     }
 
     /** In-app navigation to this Activity stays in it: a route opens its screen, anything else the glasses screen. */
@@ -1197,7 +1197,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleOwnIntent(intent: Intent) {
-        if (AppRoute.from(intent) != null) {
+        if (AppRoute.from(this, intent) != null) {
             navigator.open(intent)
             return
         }
@@ -1241,8 +1241,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun maybeStartMetaImageQuestion(sourceIntent: Intent) {
-        if (!sourceIntent.getBooleanExtra(EXTRA_START_META_IMAGE_QUESTION, false)) return
-        sourceIntent.removeExtra(EXTRA_START_META_IMAGE_QUESTION)
+        if (!com.fersaiyan.cyanbridge.ui.main.InternalMainIntentPolicy.consumeAuthorizedMetaImageQuestion(sourceIntent)) return
         binding.root.post(::startImageQuestionFromUi)
     }
 

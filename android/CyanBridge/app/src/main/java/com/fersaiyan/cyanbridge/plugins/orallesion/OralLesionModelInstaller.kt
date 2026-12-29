@@ -34,6 +34,7 @@ internal object OralLesionModelInstaller {
     private val client = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(5, TimeUnit.MINUTES)
+        .followSslRedirects(false)
         .build()
 
     private fun dir(context: Context) = File(context.filesDir, "oral_lesion_models").apply { mkdirs() }
@@ -79,8 +80,13 @@ internal object OralLesionModelInstaller {
             return@withContext onState(OralLesionModelState.Failed("Not enough free storage (${needed / 1_000_000} MB needed)"))
         }
         onState(OralLesionModelState.Downloading(percent(partial.length(), model.sizeBytes)))
+        require(com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isHttpsUrl(model.url)) {
+            "Oral lesion model URL must use HTTPS"
+        }
         val request = Request.Builder().url(model.url).apply {
-            if (token.isNotEmpty() && model.url.startsWith("https://huggingface.co/")) header("Authorization", "Bearer $token")
+            if (token.isNotEmpty() && com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isHuggingFaceHttpsUrl(model.url)) {
+                header("Authorization", "Bearer $token")
+            }
             if (partial.length() > 0) header("Range", "bytes=${partial.length()}-")
         }.build()
         client.newCall(request).execute().use { response ->
@@ -100,8 +106,11 @@ internal object OralLesionModelInstaller {
                         coroutineContext.ensureActive()
                         val count = input.read(buffer)
                         if (count < 0) break
-                        output.write(buffer, 0, count)
                         written += count
+                        check(written <= model.sizeBytes) {
+                            "Downloaded model exceeded expected size (${model.sizeBytes} bytes)"
+                        }
+                        output.write(buffer, 0, count)
                         val now = percent(written, model.sizeBytes)
                         if (now != lastPercent) {
                             lastPercent = now

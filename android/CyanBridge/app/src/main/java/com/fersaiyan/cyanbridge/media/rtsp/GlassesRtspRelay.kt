@@ -55,6 +55,8 @@ internal class GlassesRtspRelay(
         private const val PORT_RELEASE_WAIT_MS = 1_500L
         private const val PORT_RETRY_MS = 50L
         private const val MAX_EARLY_PACKETS = 256
+        private const val MAX_VIEWERS = 16
+        private const val CLIENT_PRE_PLAY_TIMEOUT_MS = 15_000
     }
 
     private val active = AtomicBoolean(false)
@@ -96,7 +98,14 @@ internal class GlassesRtspRelay(
         worker("accept") {
             while (active.get()) {
                 try {
-                    val socket = listener.accept().apply { tcpNoDelay = true }
+                    val socket = listener.accept().apply {
+                        tcpNoDelay = true
+                        soTimeout = CLIENT_PRE_PLAY_TIMEOUT_MS
+                    }
+                    if (clients.size >= MAX_VIEWERS) {
+                        runCatching { socket.close() }
+                        continue
+                    }
                     val viewer = Viewer(socket)
                     clients.add(viewer)
                     if (!active.get() || viewer.closed.get()) {
@@ -272,6 +281,7 @@ internal class GlassesRtspRelay(
         // very first keyframe already buffered in the upstream socket.
         viewer.reply(message, headers = listOf("Session: ${viewer.session}", "Range: npt=0.000-"))
         viewer.playing = true
+        runCatching { viewer.socket.soTimeout = 0 }
         if (!streaming) {
             streaming = true
             lastVideoPacketAt = System.nanoTime()
@@ -391,11 +401,15 @@ internal class GlassesRtspRelay(
     ) {
         val buffer = ByteArray(65_535)
         val packet = DatagramPacket(buffer, buffer.size)
+        val expectedPeer = control.inetAddress
         var first = true
         try {
             while (active.get() && upstream === control && !datagrams.isClosed) {
                 packet.length = buffer.size
                 datagrams.receive(packet)
+                if (expectedPeer != null && packet.address != expectedPeer) {
+                    continue
+                }
                 if (first) {
                     log("first upstream UDP packet channel=$channel bytes=${packet.length} from ${packet.address?.hostAddress}")
                     first = false
@@ -549,6 +563,19 @@ internal class GlassesRtspRelay(
                     continue
                 }
                 val request = readRtspMessage(input, first) ?: break
+                if (!isAllowedLocalRtspRequest(request, server?.localPort ?: listenPort)) {
+                    log("viewer ${viewer.session} rejected (DNS rebinding / non-RTSP request): ${request.firstLine}")
+                    val rejected = RtspMessage(
+                        listOf("RTSP/1.0 403 Forbidden", "CSeq: ${request.header("CSeq") ?: "0"}", "Content-Length: 0"),
+                    ).bytes()
+                    runCatching {
+                        viewer.socket.getOutputStream().apply {
+                            write(rejected)
+                            flush()
+                        }
+                    }
+                    break
+                }
                 val method = request.firstLine.substringBefore(' ')
                 log("viewer ${viewer.session}: ${request.firstLine}")
                 when (method) {
@@ -565,6 +592,7 @@ internal class GlassesRtspRelay(
                     }
                     "PAUSE", "TEARDOWN" -> {
                         viewer.playing = false
+                        runCatching { viewer.socket.soTimeout = CLIENT_PRE_PLAY_TIMEOUT_MS }
                         if (method == "TEARDOWN") {
                             viewer.subscriptions.forEach { it.close() }
                             viewer.subscriptions.clear()
@@ -634,4 +662,50 @@ internal class GlassesRtspRelay(
 
     private fun worker(name: String, block: () -> Unit): Thread =
         Thread(block, "glasses-rtsp-$name").apply { isDaemon = true; start() }
+
+    /**
+     * Guards the loopback RTSP listener against browser cross-origin and DNS-rebinding probes:
+     * requires RTSP/1.0 protocol framing, rejects Origin/Sec-Fetch headers, and restricts any
+     * Host header or absolute request URI to loopback.
+     */
+    private fun isAllowedLocalRtspRequest(request: RtspMessage, localPort: Int): Boolean {
+        val parts = request.firstLine.split(' ')
+        if (parts.size != 3 || !parts[2].equals("RTSP/1.0", ignoreCase = true)) return false
+        if (request.lines.drop(1).any { line ->
+                val name = line.substringBefore(':').trim()
+                name.equals("Origin", ignoreCase = true) || name.startsWith("Sec-Fetch-", ignoreCase = true)
+            }
+        ) return false
+        val hostHeader = request.header("Host")
+        if (hostHeader != null && !isLoopbackAuthority(hostHeader, localPort)) return false
+        val target = parts[1]
+        if (target.startsWith("rtsp://", ignoreCase = true)) {
+            val authority = target.substring(7).substringBefore('/').substringBefore('?').substringBefore('#')
+            if (!isLoopbackAuthority(authority, localPort)) return false
+        }
+        return true
+    }
+
+    private fun isLoopbackAuthority(authority: String, localPort: Int): Boolean {
+        val trimmed = authority.trim().lowercase()
+        if (trimmed.isEmpty() || '@' in trimmed) return false
+        val (host, portStr) = if (trimmed.startsWith("[")) {
+            val close = trimmed.indexOf(']')
+            if (close <= 1) return false
+            val tail = trimmed.substring(close + 1)
+            val port = if (tail.isEmpty()) null else if (tail.startsWith(":")) tail.substring(1) else return false
+            trimmed.substring(1, close) to port
+        } else {
+            if (trimmed.count { it == ':' } > 1) return false
+            val h = trimmed.substringBefore(':')
+            val p = if (':' in trimmed) trimmed.substringAfter(':') else null
+            h to p
+        }
+        if (host != "127.0.0.1" && host != "localhost" && host != "::1") return false
+        if (portStr != null) {
+            val port = portStr.toIntOrNull() ?: return false
+            if (localPort > 0 && port != localPort) return false
+        }
+        return true
+    }
 }

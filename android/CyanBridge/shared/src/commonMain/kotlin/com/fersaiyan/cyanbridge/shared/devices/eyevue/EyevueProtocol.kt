@@ -2,6 +2,7 @@ package com.fersaiyan.cyanbridge.shared.devices.eyevue
 
 import com.fersaiyan.cyanbridge.shared.platform.platformCurrentTimeMillis
 import com.fersaiyan.cyanbridge.shared.platform.platformUtcOffsetMinutes
+import com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy
 
 data class EyevueFrame(val commandId: Int, val payload: ByteArray)
 
@@ -319,6 +320,7 @@ object EyevueProtocol {
         return candidates
             .filter { name -> MEDIA_EXTENSIONS.any { name.endsWith(it, ignoreCase = true) } }
             .map { it.substringAfterLast('\\').substringAfterLast('/') }
+            .filter(UrlSecurityPolicy::isSafeFilename)
             .distinct()
     }
 

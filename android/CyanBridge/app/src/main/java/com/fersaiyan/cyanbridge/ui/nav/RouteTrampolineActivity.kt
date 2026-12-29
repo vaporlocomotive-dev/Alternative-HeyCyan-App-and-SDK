@@ -18,9 +18,10 @@ open class RouteTrampolineActivity(private val route: AppRoute) : Activity() {
         finish()
     }
 
-    private fun forward(source: Intent?): Intent = route.intent(this).apply {
+    internal fun forward(source: Intent?): Intent = route.intent(this).apply {
+        // Exported trampolines only forward the deep-link URI; never copy untrusted caller extras
+        // (e.g., internal callback flags, Tasker command extras, or debug hooks) onto MainActivity.
         data = source?.data
-        source?.extras?.let(::putExtras)
         putExtra(AppRoute.EXTRA_ROUTE, route.name)
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }

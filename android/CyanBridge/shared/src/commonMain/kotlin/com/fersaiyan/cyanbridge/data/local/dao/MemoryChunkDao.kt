@@ -84,5 +84,5 @@ interface MemoryChunkDao {
 private fun searchQuery(sql: String, query: String, limit: Int) =
     RoomRawQuery(sql) { statement ->
         statement.bindText(1, query)
-        statement.bindLong(2, limit.toLong())
+        statement.bindLong(2, limit.coerceIn(1, 500).toLong())
     }

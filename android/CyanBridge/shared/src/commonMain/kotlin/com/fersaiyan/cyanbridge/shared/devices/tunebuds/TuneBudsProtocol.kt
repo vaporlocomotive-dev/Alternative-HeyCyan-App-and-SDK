@@ -345,6 +345,12 @@ class TuneBudsFrameDecoder {
 
     fun append(chunk: ByteArray): List<TuneBudsFrame> {
         if (chunk.isEmpty()) return emptyList()
+        if (buffered.size.toLong() + chunk.size.toLong() > MAX_BUFFERED_BYTES.toLong()) {
+            malformedFrameCount++
+            buffered = byteArrayOf()
+            assembly = null
+            if (chunk.size > MAX_BUFFERED_BYTES) return emptyList()
+        }
         buffered += chunk
         val completed = mutableListOf<TuneBudsFrame>()
         var cursor = 0
@@ -377,7 +383,16 @@ class TuneBudsFrameDecoder {
         }
 
         if (cursor > 0) buffered = buffered.copyOfRange(cursor, buffered.size)
+        if (buffered.size > MAX_BUFFERED_BYTES) {
+            malformedFrameCount++
+            buffered = byteArrayOf()
+            assembly = null
+        }
         return completed
+    }
+
+    companion object {
+        const val MAX_BUFFERED_BYTES = 256 * 1024
     }
 
     fun reset() {

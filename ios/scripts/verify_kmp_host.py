@@ -2,6 +2,7 @@
 """Static checks for the KMP iOS host that are safe to run without Xcode."""
 
 from pathlib import Path
+import plistlib
 import sys
 
 
@@ -10,6 +11,7 @@ PROJECT = ROOT / "ios" / "QCSDKDemo.xcodeproj" / "project.pbxproj"
 HOST = ROOT / "ios" / "CyanBridgeKMPHost" / "CyanBridgeKMPHostApp.swift"
 VENDOR_BRIDGE = ROOT / "ios" / "CyanBridgeKMPHost" / "QCSDKGlassesBridge.swift"
 HOST_ENTITLEMENTS = ROOT / "ios" / "CyanBridgeKMPHost" / "CyanBridgeKMPHost.entitlements"
+HOST_PRIVACY_MANIFEST = ROOT / "ios" / "CyanBridgeKMPHost" / "PrivacyInfo.xcprivacy"
 DEMO_APP_DELEGATE = ROOT / "ios" / "QCSDKDemo" / "AppDelegate.m"
 SCHEME = ROOT / "ios" / "QCSDKDemo.xcodeproj" / "xcshareddata" / "xcschemes" / "CyanBridgeKMPHost.xcscheme"
 DEMO_SCHEME = ROOT / "ios" / "QCSDKDemo.xcodeproj" / "xcshareddata" / "xcschemes" / "QCSDKDemo.xcscheme"
@@ -109,6 +111,36 @@ def main() -> int:
     require(
         "com.apple.developer.networking.wifi-info" in host_entitlements,
         "The KMP host must enable the Wi-Fi information entitlement for readiness checks.",
+    )
+
+    # Privacy manifest checks (App Store Required Reason API declarations)
+    require(
+        HOST_PRIVACY_MANIFEST.exists(),
+        f"PrivacyInfo.xcprivacy must exist at {HOST_PRIVACY_MANIFEST}",
+    )
+    privacy = plistlib.loads(HOST_PRIVACY_MANIFEST.read_bytes())
+    require(privacy.get("NSPrivacyTracking") is False, "NSPrivacyTracking must be false.")
+    require(privacy.get("NSPrivacyTrackingDomains") == [], "NSPrivacyTrackingDomains must be empty.")
+    accessed = {
+        entry.get("NSPrivacyAccessedAPIType"): set(entry.get("NSPrivacyAccessedAPITypeReasons") or [])
+        for entry in privacy.get("NSPrivacyAccessedAPITypes") or []
+    }
+    expected_api_reasons = {
+        "NSPrivacyAccessedAPICategoryUserDefaults": {"CA92.1"},
+        "NSPrivacyAccessedAPICategoryFileTimestamp": {"C617.1", "3B52.1", "DDA9.1"},
+        "NSPrivacyAccessedAPICategorySystemBootTime": {"35F9.1"},
+        "NSPrivacyAccessedAPICategoryDiskSpace": {"E174.1", "85F4.1"},
+    }
+    for api_type, required_reasons in expected_api_reasons.items():
+        require(api_type in accessed, f"PrivacyInfo.xcprivacy must declare {api_type}.")
+        require(
+            required_reasons.issubset(accessed[api_type]),
+            f"PrivacyInfo.xcprivacy missing reasons {sorted(required_reasons - accessed[api_type])} for {api_type}.",
+        )
+    host_resources = block(project, 'CB2000072F00000100CB0001 /* Resources */ = {')
+    require(
+        "PrivacyInfo.xcprivacy in Resources" in host_resources,
+        "CyanBridgeKMPHost must bundle PrivacyInfo.xcprivacy in its Resources build phase.",
     )
 
     demo_target = block(project, 'AA1313562E2F903500B03938 /* QCSDKDemo */ = {')

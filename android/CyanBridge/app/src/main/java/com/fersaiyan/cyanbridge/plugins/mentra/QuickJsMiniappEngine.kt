@@ -116,9 +116,14 @@ class QuickJsMiniappEngine(
         qjs.function<Unit>("__hostError") { args -> onError("uncaught", args.getOrNull(0) as? String ?: "{}") }
         qjs.function<Unit>("__hostUnhandledRejection") { args -> onError("unhandledRejection", args.getOrNull(0) as? String ?: "{}") }
         qjs.function<Unit>("__nativeSetTimeout") { args ->
+            if (closed) return@function
             val token = (args.getOrNull(0) as? Number)?.toInt() ?: return@function
             val delayMs = (args.getOrNull(1) as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
-            timers.remove(token)?.cancel()
+            val existing = timers.remove(token)
+            existing?.cancel()
+            if (existing == null && timers.size >= MAX_ACTIVE_TIMERS) {
+                throw IllegalStateException("RATE_LIMITED: too many active timers")
+            }
             timers[token] = scope.launch {
                 delay(delayMs)
                 timers.remove(token)
@@ -143,6 +148,7 @@ class QuickJsMiniappEngine(
         /** Mentra's per-miniapp limits (`JSCRuntime.kt:263-268`). */
         const val MEMORY_LIMIT_BYTES = 32L * 1024 * 1024
         const val STACK_LIMIT_BYTES = 512L * 1024
+        const val MAX_ACTIVE_TIMERS = 256
 
         /** A JavaScript string literal for [value] (JSON quoting, plus the two line separators). */
         fun jsString(value: String): String {

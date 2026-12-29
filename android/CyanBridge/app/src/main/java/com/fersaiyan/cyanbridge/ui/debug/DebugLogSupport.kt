@@ -384,21 +384,33 @@ object DebugLogSupport {
         check(!com.fersaiyan.cyanbridge.diagnostics.TestLabEnvironment.isTestLab(context)) {
             "Not sent: this is a Firebase Test Lab device"
         }
-        val url = URL("${relayBaseUrl(context, relayBaseUrl)}/logs/submit")
+        val targetBaseUrl = relayBaseUrl(context, relayBaseUrl)
+        require(RemoteOpenAiPrefs.isCredentialTransportAllowed(targetBaseUrl)) {
+            "Refusing to submit debug logs over public cleartext HTTP"
+        }
+        val url = URL("$targetBaseUrl/logs/submit")
         val token = ProSubscriptionServerPrefs.getApiToken(context)
         val conn = (url.openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = false
             requestMethod = "POST"
             connectTimeout = 15_000
             readTimeout = 30_000
             doOutput = true
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            if (token.isNotBlank()) setRequestProperty("Authorization", "Bearer $token")
+            if (token.isNotBlank() && RemoteOpenAiPrefs.isCredentialTransportAllowed(targetBaseUrl)) {
+                setRequestProperty("Authorization", "Bearer $token")
+            }
         }
-        OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(report.serialized) }
-        val code = conn.responseCode
-        val body = BufferedReader(InputStreamReader(if (code in 200..299) conn.inputStream else conn.errorStream ?: conn.inputStream))
-            .use { it.readText() }
-        conn.disconnect()
+        val code: Int
+        val body: String
+        try {
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(report.serialized) }
+            code = conn.responseCode
+            body = BufferedReader(InputStreamReader(if (code in 200..299) conn.inputStream else conn.errorStream ?: conn.inputStream))
+                .use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
         if (code !in 200..299) throw IllegalStateException("HTTP $code: ${body.take(200)}")
         Log.i(TAG, "Report sent: ${report.serialized.length} chars, ${report.redactionCount} redactions")
         org.json.JSONObject(body).optString("log_id", "submitted")
@@ -576,6 +588,7 @@ object DebugLogSupport {
                         }.trim(),
                     )
                     putExtra(Intent.EXTRA_STREAM, uri)
+                    clipData = android.content.ClipData.newRawUri("CyanBridge debug logs", uri)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
                 try {
@@ -599,13 +612,33 @@ object DebugLogSupport {
         val dir = (context.getExternalFilesDir(null) ?: context.filesDir)
             .let { File(it, "debug-logs") }
             .apply { mkdirs() }
+        pruneManualLogFiles(dir)
         val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val safeType = issueType
             .lowercase(Locale.US)
             .replace(Regex("[^a-z0-9]+"), "-")
             .trim('-')
+            .take(40)
             .ifBlank { "general" }
         return File(dir, "cyanbridge_${safeType}_$timestamp.txt").apply { writeText(text) }
+    }
+
+    internal fun pruneManualLogFiles(
+        dir: File,
+        nowMs: Long = System.currentTimeMillis(),
+        maxAgeMs: Long = 24L * 60L * 60L * 1000L,
+        maxRetained: Int = 10,
+    ) {
+        val existing = dir.listFiles()
+            ?.filter { it.isFile && it.name.startsWith("cyanbridge_") && it.name.endsWith(".txt") }
+            ?.sortedByDescending { it.lastModified() }
+            ?: return
+        existing.forEachIndexed { index, file ->
+            val expired = nowMs - file.lastModified() > maxAgeMs
+            if (expired || index >= maxRetained) {
+                runCatching { file.delete() }
+            }
+        }
     }
 
     fun isValidOptionalContactEmail(value: String): Boolean =

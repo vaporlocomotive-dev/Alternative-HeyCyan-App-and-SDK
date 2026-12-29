@@ -155,7 +155,7 @@ internal class IosWalkingAid(
                     "${platformLanguageTag()}, warn about obstacles, steps, vehicles or hazards ahead. Reply with only OK if the path is clear.",
             )
         }.getOrNull()?.trim() ?: return
-        PlatformLogger.i(TAG, "Walking Aid frame described by the AI provider: ${reply.take(80)}")
+        PlatformLogger.i(TAG, "Walking Aid frame described by the AI provider (${reply.length} chars)")
         if (reply.isBlank() || reply.startsWith("OK", ignoreCase = true)) return
         say(reply)
     }

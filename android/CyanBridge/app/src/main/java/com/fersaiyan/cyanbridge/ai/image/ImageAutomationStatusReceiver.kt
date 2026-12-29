@@ -5,10 +5,15 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import androidx.localbroadcastmanager.content.LocalBroadcastManager
+import com.fersaiyan.cyanbridge.localagent.tasker.TaskerBroadcastSenderPolicy
 
 /** Receives only session-token-bound callbacks emitted by the Tasker profile. */
 class ImageAutomationStatusReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (!TaskerBroadcastSenderPolicy.isAllowedSender(this, context)) {
+            Log.w(TAG, "Ignoring image automation callback from untrusted sender")
+            return
+        }
         if (intent.action == ExternalImageAutomationIntents.profileAction(context.packageName)) {
             val accepted = TaskerImageProfileStore.verifyAndRecord(
                 context = context,
