@@ -19,10 +19,8 @@ object ProCheckoutUrlPolicy {
         return "$base/web-subscribe"
     }
 
-    fun isHttps(url: String): Boolean {
-        val parsed = ParsedUrl.parse(url) ?: return false
-        return parsed.scheme.equals("https", ignoreCase = true) && parsed.host.isNotBlank()
-    }
+    fun isHttps(url: String): Boolean =
+        com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isHttpsUrl(url)
 
     /** POST target that creates a checkout session: the checkout page's origin plus the sessions path. */
     fun checkoutSessionEndpoint(checkoutPageUrl: String): String {

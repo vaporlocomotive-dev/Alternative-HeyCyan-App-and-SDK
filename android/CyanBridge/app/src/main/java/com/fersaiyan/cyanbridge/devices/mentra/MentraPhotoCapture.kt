@@ -73,8 +73,27 @@ class MentraPhotoCapture(context: Context) {
         val output = socket.getOutputStream()
         try {
             val headers = readHeaders(input)
-            val request = headers.lineSequence().firstOrNull().orEmpty()
+            val headerLines = headers.lineSequence().map { it.trimEnd('\r') }.toList()
+            val request = headerLines.firstOrNull().orEmpty()
             require(request == "POST /" + token + " HTTP/1.1") { "Unexpected photo upload request" }
+            val hasForbiddenBrowserHeader = headerLines.drop(1).any { line ->
+                val name = line.substringBefore(':').trim()
+                name.equals("Origin", ignoreCase = true) || name.startsWith("Sec-Fetch-", ignoreCase = true)
+            }
+            require(!hasForbiddenBrowserHeader) { "Forbidden photo upload origin" }
+            val hostHeader = headerLines.drop(1).firstOrNull {
+                it.substringBefore(':').trim().equals("Host", ignoreCase = true)
+            }?.substringAfter(':')?.trim()?.lowercase()
+            if (hostHeader != null) {
+                val host = hostHeader.substringBefore(':')
+                val port = if (':' in hostHeader) hostHeader.substringAfter(':').toIntOrNull() else null
+                require(
+                    '@' !in hostHeader &&
+                        hostHeader.count { it == ':' } <= 1 &&
+                        (host == "127.0.0.1" || host == "localhost") &&
+                        (port == null || port == socket.localPort),
+                ) { "Forbidden photo upload host" }
+            }
             val contentType = headers.lineSequence().firstOrNull {
                 it.startsWith("content-type:", ignoreCase = true)
             }?.substringAfter(':')?.trim().orEmpty()

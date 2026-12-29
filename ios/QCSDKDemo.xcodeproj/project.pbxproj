@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		CB7200022F00000100CB0001 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = CB7200012F00000100CB0001 /* PrivacyInfo.xcprivacy */; };
 		CB7100022F00000100CB0001 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = CB7100012F00000100CB0001 /* InfoPlist.strings */; };
 		CB5000022F00000100CB0001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = CB5000012F00000100CB0001 /* Assets.xcassets */; };
 		760D69932E9EE75A00FFE27F /* WiFiTransferManager.h in Headers */ = {isa = PBXBuildFile; fileRef = 760D69922E9EE75A00FFE27F /* WiFiTransferManager.h */; };
@@ -98,6 +99,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		CB7200012F00000100CB0001 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		CB7100032F00000100CB0001 /* pt-BR */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = pt-BR; path = pt-BR.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		CB7100042F00000100CB0001 /* es */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = es; path = es.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		CB7100052F00000100CB0001 /* de */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = de; path = de.lproj/InfoPlist.strings; sourceTree = "<group>"; };
@@ -311,6 +313,7 @@
 				CB7000032F00000100CB0001 /* StatusActivityController.swift */,
 				CB7000052F00000100CB0001 /* CyanStatusAttributes.swift */,
 				CB20000D2F00000100CB0001 /* CyanBridgeKMPHost.entitlements */,
+				CB7200012F00000100CB0001 /* PrivacyInfo.xcprivacy */,
 				CB5000012F00000100CB0001 /* Assets.xcassets */,
 				CB7100012F00000100CB0001 /* InfoPlist.strings */,
 			);
@@ -517,6 +520,7 @@
 			files = (
 				CB5000022F00000100CB0001 /* Assets.xcassets in Resources */,
 				CB7100022F00000100CB0001 /* InfoPlist.strings in Resources */,
+				CB7200022F00000100CB0001 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

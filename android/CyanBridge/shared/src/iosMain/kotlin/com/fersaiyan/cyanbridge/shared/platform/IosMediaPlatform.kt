@@ -194,9 +194,9 @@ private class MediaPreviewItem(private val url: NSURL) : NSObject(), QLPreviewIt
 
 @OptIn(ExperimentalForeignApi::class)
 internal fun NSData.toKotlinBytes(): ByteArray {
-    val size = length.toInt()
-    if (size == 0) return ByteArray(0)
-    return bytes!!.reinterpret<ByteVar>().readBytes(size)
+    if (length == 0uL || length > Int.MAX_VALUE.toULong()) return ByteArray(0)
+    val ptr = bytes ?: return ByteArray(0)
+    return ptr.reinterpret<ByteVar>().readBytes(length.toInt())
 }
 
 @OptIn(ExperimentalForeignApi::class)

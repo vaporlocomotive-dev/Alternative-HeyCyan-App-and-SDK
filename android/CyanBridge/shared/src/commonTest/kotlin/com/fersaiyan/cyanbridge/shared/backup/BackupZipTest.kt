@@ -115,4 +115,118 @@ class BackupZipTest {
         assertEquals(((2026 - 1980) shl 9) or (12 shl 5) or 8, date)
         assertEquals((10 shl 11) or (20 shl 5) or 15, time)
     }
+
+    @Test
+    fun oversizedEntrySizeIsRejectedBeforeInflaterAllocates() {
+        val content = "tiny".encodeToByteArray()
+        val archive = write(listOf(LocalDataBackupFormat.MANIFEST_ENTRY to content))
+        val central = archive.size - 22 - (46 + LocalDataBackupFormat.MANIFEST_ENTRY.length)
+        fun put16(offset: Int, value: Int) {
+            archive[offset] = value.toByte()
+            archive[offset + 1] = (value shr 8).toByte()
+        }
+        fun put32(offset: Int, value: Long) {
+            put16(offset, (value and 0xFFFF).toInt())
+            put16(offset + 2, ((value ushr 16) and 0xFFFF).toInt())
+        }
+        // Deflate entry claiming 500 MB uncompressed size in the central directory.
+        put16(8, 8)
+        put16(central + 10, 8)
+        put32(central + 24, 500L * 1024 * 1024)
+
+        var inflaterCalled = false
+        val trapInflater = RawInflater { _, _ ->
+            inflaterCalled = true
+            error("Inflater must never be invoked for an unvalidated huge entry.size")
+        }
+        val entry = BackupZipReader.entries(archive).single()
+        assertFailsWith<BackupFormatException> {
+            BackupZipReader.read(archive, entry, trapInflater)
+        }
+        assertFalse(inflaterCalled, "BackupZipReader.read must reject huge entry.size before calling inflater")
+    }
+
+    @Test
+    fun cumulativeZipBombAndEntryCountLimitsAreRejectedBeforeAnyClearOrInflation() {
+        val partA = ByteArray(700) { 'a'.code.toByte() }
+        val partB = ByteArray(700) { 'b'.code.toByte() }
+        val archive = write(
+            listOf(
+                LocalDataBackupFormat.MANIFEST_ENTRY to """{"format":"cyanbridge_backup","version":1}""".encodeToByteArray(),
+                LocalDataBackupFormat.MEMORY_PREFIX + "a.md" to partA,
+                LocalDataBackupFormat.MEMORY_PREFIX + "b.md" to partB,
+            ),
+        )
+        val tightTotalLimits = BackupZipLimits(
+            maxEntryBytes = 1_024,
+            maxTextEntryBytes = 1_024,
+            maxTotalUncompressedBytes = 1_200L,
+            maxEntries = 10,
+        )
+        var clearedExistingData = false
+        var stagedFiles = 0
+        assertFailsWith<BackupFormatException> {
+            LocalDataBackupFormat.validateAndStageZip(
+                archive = archive,
+                inflater = noInflate,
+                nowMs = 1L,
+                limits = tightTotalLimits,
+                onMemoryFile = { _, _ -> stagedFiles++ },
+            )
+            clearedExistingData = true
+        }
+        assertFalse(clearedExistingData)
+        assertEquals(0, stagedFiles, "Total uncompressed cap must fail preflight before staging files")
+
+        val tightCountLimits = BackupZipLimits(maxEntries = 2)
+        assertFailsWith<BackupFormatException> {
+            LocalDataBackupFormat.validateAndStageZip(archive, noInflate, nowMs = 1L, limits = tightCountLimits)
+        }
+    }
+
+    @Test
+    fun corruptLaterEntryOrInvalidJsonOrUnsafePathAbortsBeforeClearingExistingData() {
+        // 1. Corrupt CRC on the second entry must prevent clearFirst().
+        val clipEntryName = LocalDataBackupFormat.RECORDINGS_PREFIX + "clip.m4a"
+        val archive = write(
+            listOf(
+                LocalDataBackupFormat.MANIFEST_ENTRY to """{"format":"cyanbridge_backup","version":1}""".encodeToByteArray(),
+                clipEntryName to "valid audio bytes".encodeToByteArray(),
+            ),
+        )
+        val clipEntry = BackupZipReader.entries(archive).single { it.name == clipEntryName }
+        archive[(clipEntry.localHeaderOffset + 30 + clipEntry.name.length).toInt()] = 'X'.code.toByte()
+        var cleared = false
+        assertFailsWith<BackupFormatException> {
+            LocalDataBackupFormat.validateAndStageZip(archive, noInflate, nowMs = 1L)
+            cleared = true
+        }
+        assertFalse(cleared, "Corrupt entry must fail before existing local data is cleared")
+
+        // 2. Malformed JSON in chats.json must fail before clearing existing data.
+        val badJsonArchive = write(
+            listOf(
+                LocalDataBackupFormat.MANIFEST_ENTRY to """{"format":"cyanbridge_backup","version":1}""".encodeToByteArray(),
+                LocalDataBackupFormat.CHATS_ENTRY to "not valid json {{{".encodeToByteArray(),
+            ),
+        )
+        assertFailsWith<BackupFormatException> {
+            LocalDataBackupFormat.validateAndStageZip(badJsonArchive, noInflate, nowMs = 1L)
+            cleared = true
+        }
+        assertFalse(cleared)
+
+        // 3. Path traversal entry under MEMORY_PREFIX must fail before clearing existing data.
+        val traversalArchive = write(
+            listOf(
+                LocalDataBackupFormat.MANIFEST_ENTRY to """{"format":"cyanbridge_backup","version":1}""".encodeToByteArray(),
+                LocalDataBackupFormat.MEMORY_PREFIX + "../outside.md" to "evil".encodeToByteArray(),
+            ),
+        )
+        assertFailsWith<BackupFormatException> {
+            LocalDataBackupFormat.validateAndStageZip(traversalArchive, noInflate, nowMs = 1L)
+            cleared = true
+        }
+        assertFalse(cleared)
+    }
 }

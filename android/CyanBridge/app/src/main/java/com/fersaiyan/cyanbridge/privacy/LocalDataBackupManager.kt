@@ -2,25 +2,52 @@ package com.fersaiyan.cyanbridge.privacy
 
 import android.content.Context
 import android.net.Uri
-import com.fersaiyan.cyanbridge.shared.chat.ChatRole
 import com.fersaiyan.cyanbridge.chat.ChatStore
 import com.fersaiyan.cyanbridge.memoryvault.MemoryVaultService
+import com.fersaiyan.cyanbridge.shared.backup.BackupFormatException
+import com.fersaiyan.cyanbridge.shared.backup.BackupPrefsMapper
+import com.fersaiyan.cyanbridge.shared.backup.BackupZipLimits
+import com.fersaiyan.cyanbridge.shared.backup.LocalDataBackupFormat
+import com.fersaiyan.cyanbridge.shared.chat.ChatRole
+import com.fersaiyan.cyanbridge.shared.prefs.AllPrefs
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
+import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 object LocalDataBackupManager {
-    private const val ROOT = "cyanbridge_backup_v1/"
-    private const val MANIFEST_ENTRY = ROOT + "manifest.json"
-    private const val CHATS_ENTRY = ROOT + "chats.json"
-    private const val PREFS_ENTRY = ROOT + "prefs.json"
-    private const val MEMORY_PREFIX = ROOT + "files/local_agent_memory/"
-    private const val RECORDINGS_PREFIX = ROOT + "external/recordings/"
-    private const val VAULT_ENTRY = ROOT + "vault/vault_snapshot.json"
+    private const val ROOT = LocalDataBackupFormat.ROOT
+    private const val MANIFEST_ENTRY = LocalDataBackupFormat.MANIFEST_ENTRY
+    private const val CHATS_ENTRY = LocalDataBackupFormat.CHATS_ENTRY
+    private const val PREFS_ENTRY = LocalDataBackupFormat.PREFS_ENTRY
+    private const val MEMORY_PREFIX = LocalDataBackupFormat.MEMORY_PREFIX
+    private const val RECORDINGS_PREFIX = LocalDataBackupFormat.RECORDINGS_PREFIX
+    private const val VAULT_ENTRY = LocalDataBackupFormat.VAULT_ENTRY
+    private const val NOTES_ENTRY = LocalDataBackupFormat.NOTES_ENTRY
+
+    /**
+     * Plain, portable preference files declared in [AllPrefs]. Excludes [com.fersaiyan.cyanbridge.shared.prefs.PrefsFile.secure]
+     * stores (EncryptedSharedPreferences / Tink keysets) and [BackupPrefsMapper.PLATFORM_BOUND_FILES] (API tokens,
+     * purchase tokens, remote/relay server endpoints, hardware profiles and transient IPC tokens).
+     */
+    internal val CARRIED_PREF_FILES: Set<String> = AllPrefs.files
+        .filter { !it.secure && it.name !in BackupPrefsMapper.PLATFORM_BOUND_FILES }
+        .mapTo(LinkedHashSet()) { it.name }
+
+    internal fun isAllowedBackupPrefsFile(name: String): Boolean = name.trim() in CARRIED_PREF_FILES
+
+    internal class StagedBackup(
+        val chatsJson: JSONObject?,
+        val prefsJson: JSONObject?,
+        val vaultJson: JSONObject?,
+        val memoryFiles: Int,
+        val recordingFiles: Int,
+    )
 
     data class ExportResult(
         val threadCount: Int,
@@ -81,88 +108,139 @@ object LocalDataBackupManager {
 
         val localAgentMemoryRoot = File(appCtx.filesDir, "local_agent_memory")
         val recordingsRoot = File(appCtx.getExternalFilesDir(null), "recordings")
+        val stagingRoot = File(appCtx.cacheDir, "backup_import_${UUID.randomUUID()}")
 
-        runCatching { localAgentMemoryRoot.deleteRecursively() }
-        runCatching { recordingsRoot.deleteRecursively() }
+        try {
+            // Stage, size-check, and parse the backup archive BEFORE wiping any existing user data.
+            val staged = resolver.openInputStream(uri)?.use { stream ->
+                stageZipStream(stream, stagingRoot)
+            } ?: error("Unable to open selected backup file")
 
-        val clearResult = LocalDataClearer.clearAll(appCtx)
-        if (clearResult.errors.isNotEmpty()) {
-            throw IllegalStateException("Cannot import because existing data could not be cleared: ${clearResult.errors.joinToString()}")
+            runCatching { localAgentMemoryRoot.deleteRecursively() }
+            runCatching { recordingsRoot.deleteRecursively() }
+
+            val clearResult = LocalDataClearer.clearAll(appCtx)
+            if (clearResult.errors.isNotEmpty()) {
+                throw IllegalStateException("Cannot import because existing data could not be cleared: ${clearResult.errors.joinToString()}")
+            }
+
+            copyStagedDirectory(File(stagingRoot, "memory"), localAgentMemoryRoot)
+            copyStagedDirectory(File(stagingRoot, "recordings"), recordingsRoot)
+
+            val chatsResult = restoreChats(staged.chatsJson)
+            val prefsFileCount = restorePrefs(appCtx, staged.prefsJson)
+            staged.vaultJson?.let(MemoryVaultService::importSnapshotJsonBlocking)
+
+            return ImportResult(
+                threadCount = chatsResult.first,
+                messageCount = chatsResult.second,
+                prefsFileCount = prefsFileCount,
+                memoryFileCount = staged.memoryFiles,
+                recordingFileCount = staged.recordingFiles,
+                vaultItemCount = staged.vaultJson?.optJSONArray("vault_items")?.length() ?: 0,
+            )
+        } finally {
+            runCatching { stagingRoot.deleteRecursively() }
         }
+    }
 
+    internal fun stageZipStream(
+        stream: InputStream,
+        stagingRoot: File,
+        limits: BackupZipLimits = BackupZipLimits(),
+    ): StagedBackup {
+        val stagedMemory = File(stagingRoot, "memory")
+        val stagedRecordings = File(stagingRoot, "recordings")
         var chatsJson: JSONObject? = null
         var prefsJson: JSONObject? = null
         var vaultJson: JSONObject? = null
         var memoryFiles = 0
         var recordingFiles = 0
+        var recognizedEntries = 0
+        var rootEntryCount = 0
+        var totalBytes = 0L
+        val seenNames = HashSet<String>()
 
-        resolver.openInputStream(uri)?.use { stream ->
-            ZipInputStream(stream.buffered()).use { zip ->
-                while (true) {
-                    val entry = zip.nextEntry ?: break
-                    val name = entry.name
-
-                    if (!name.startsWith(ROOT)) {
-                        zip.closeEntry()
-                        continue
-                    }
-
-                    if (entry.isDirectory) {
-                        zip.closeEntry()
-                        continue
-                    }
-
-                    when {
-                        name == CHATS_ENTRY -> {
-                            chatsJson = JSONObject(readZipEntryText(zip))
-                        }
-
-                        name == PREFS_ENTRY -> {
-                            prefsJson = JSONObject(readZipEntryText(zip))
-                        }
-
-                        name == VAULT_ENTRY -> {
-                            vaultJson = JSONObject(readZipEntryText(zip))
-                        }
-
-                        name.startsWith(MEMORY_PREFIX) -> {
-                            val rel = name.removePrefix(MEMORY_PREFIX)
-                            if (isSafeRelativePath(rel)) {
-                                val target = File(localAgentMemoryRoot, rel)
-                                target.parentFile?.mkdirs()
-                                target.outputStream().use { out -> zip.copyTo(out) }
-                                memoryFiles += 1
-                            }
-                        }
-
-                        name.startsWith(RECORDINGS_PREFIX) -> {
-                            val rel = name.removePrefix(RECORDINGS_PREFIX)
-                            if (isSafeRelativePath(rel)) {
-                                val target = File(recordingsRoot, rel)
-                                target.parentFile?.mkdirs()
-                                target.outputStream().use { out -> zip.copyTo(out) }
-                                recordingFiles += 1
-                            }
-                        }
-                    }
-
-                    zip.closeEntry()
-                }
+        fun accountBytes(added: Int) {
+            if (added.toLong() > limits.maxTotalUncompressedBytes - totalBytes) {
+                throw BackupFormatException("Backup archive expands beyond the allowed size limit")
             }
-        } ?: error("Unable to open selected backup file")
+            totalBytes += added
+        }
 
-        val chatsResult = restoreChats(chatsJson)
-        val prefsFileCount = restorePrefs(appCtx, prefsJson)
-        vaultJson?.let(MemoryVaultService::importSnapshotJsonBlocking)
+        fun parseJsonEntry(entryName: String, text: String): JSONObject =
+            runCatching { JSONObject(text) }.getOrElse {
+                throw BackupFormatException("Corrupt backup entry $entryName")
+            }
 
-        return ImportResult(
-            threadCount = chatsResult.first,
-            messageCount = chatsResult.second,
-            prefsFileCount = prefsFileCount,
-            memoryFileCount = memoryFiles,
-            recordingFileCount = recordingFiles,
-            vaultItemCount = vaultJson?.optJSONArray("vault_items")?.length() ?: 0,
-        )
+        ZipInputStream(stream.buffered()).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                val name = entry.name
+
+                if (!name.startsWith(ROOT) || entry.isDirectory) {
+                    zip.closeEntry()
+                    continue
+                }
+
+                rootEntryCount += 1
+                if (rootEntryCount > limits.maxEntries) {
+                    throw BackupFormatException("Backup archive has too many files ($rootEntryCount; max ${limits.maxEntries})")
+                }
+                if (!seenNames.add(name)) {
+                    throw BackupFormatException("Duplicate backup entry $name")
+                }
+
+                when {
+                    name == MANIFEST_ENTRY || name == NOTES_ENTRY -> {
+                        val text = readZipEntryText(zip, name, limits.maxTextEntryBytes, ::accountBytes)
+                        parseJsonEntry(name, text)
+                        recognizedEntries += 1
+                    }
+
+                    name == CHATS_ENTRY -> {
+                        val text = readZipEntryText(zip, name, limits.maxTextEntryBytes, ::accountBytes)
+                        chatsJson = parseJsonEntry(name, text)
+                        recognizedEntries += 1
+                    }
+
+                    name == PREFS_ENTRY -> {
+                        val text = readZipEntryText(zip, name, limits.maxTextEntryBytes, ::accountBytes)
+                        prefsJson = parseJsonEntry(name, text)
+                        recognizedEntries += 1
+                    }
+
+                    name == VAULT_ENTRY -> {
+                        val text = readZipEntryText(zip, name, limits.maxTextEntryBytes, ::accountBytes)
+                        vaultJson = parseJsonEntry(name, text)
+                        recognizedEntries += 1
+                    }
+
+                    name.startsWith(MEMORY_PREFIX) -> {
+                        val rel = name.removePrefix(MEMORY_PREFIX)
+                        if (!isSafeRelativePath(rel)) throw BackupFormatException("Unsafe path in backup: $name")
+                        writeZipEntryFile(zip, name, stagedMemory, rel, limits.maxEntryBytes, ::accountBytes)
+                        memoryFiles += 1
+                        recognizedEntries += 1
+                    }
+
+                    name.startsWith(RECORDINGS_PREFIX) -> {
+                        val rel = name.removePrefix(RECORDINGS_PREFIX)
+                        if (!isSafeRelativePath(rel)) throw BackupFormatException("Unsafe path in backup: $name")
+                        writeZipEntryFile(zip, name, stagedRecordings, rel, limits.maxEntryBytes, ::accountBytes)
+                        recordingFiles += 1
+                        recognizedEntries += 1
+                    }
+                }
+
+                zip.closeEntry()
+            }
+        }
+
+        if (recognizedEntries == 0) {
+            throw BackupFormatException(LocalDataBackupFormat.NOT_A_BACKUP)
+        }
+        return StagedBackup(chatsJson, prefsJson, vaultJson, memoryFiles, recordingFiles)
     }
 
     private fun buildManifestJson(): JSONObject {
@@ -216,6 +294,7 @@ object LocalDataBackupManager {
 
         for (xml in xmlFiles) {
             val name = xml.name.removeSuffix(".xml")
+            if (!isAllowedBackupPrefsFile(name)) continue
             val all = context.getSharedPreferences(name, Context.MODE_PRIVATE).all
 
             val entries = JSONArray()
@@ -291,7 +370,7 @@ object LocalDataBackupManager {
         for (i in 0 until files.length()) {
             val fileObj = files.optJSONObject(i) ?: continue
             val name = fileObj.optString("name").trim()
-            if (name.isBlank()) continue
+            if (!isAllowedBackupPrefsFile(name)) continue
 
             val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
             val editor = prefs.edit().clear()
@@ -369,15 +448,72 @@ object LocalDataBackupManager {
         return count
     }
 
-    private fun readZipEntryText(zip: ZipInputStream): String {
+    private fun readZipEntryText(
+        zip: ZipInputStream,
+        entryName: String,
+        maxBytes: Int,
+        accountBytes: (Int) -> Unit,
+    ): String {
         val out = ByteArrayOutputStream()
-        zip.copyTo(out)
+        val buffer = ByteArray(16 * 1024)
+        var entryBytes = 0
+        while (true) {
+            val read = zip.read(buffer)
+            if (read < 0) break
+            if (read == 0) continue
+            if (read > maxBytes - entryBytes) {
+                throw BackupFormatException("$entryName is too large to restore")
+            }
+            entryBytes += read
+            accountBytes(read)
+            out.write(buffer, 0, read)
+        }
         return out.toString(Charsets.UTF_8.name())
     }
 
-    private fun isSafeRelativePath(path: String): Boolean {
-        if (path.isBlank()) return false
-        if (path.startsWith("/")) return false
-        return !path.split('/').any { it == ".." || it.isBlank() }
+    private fun writeZipEntryFile(
+        zip: ZipInputStream,
+        entryName: String,
+        root: File,
+        relativePath: String,
+        maxBytes: Int,
+        accountBytes: (Int) -> Unit,
+    ) {
+        val target = File(root, relativePath)
+        root.mkdirs()
+        val rootPrefix = root.canonicalPath + File.separator
+        if (!target.canonicalPath.startsWith(rootPrefix)) {
+            throw BackupFormatException("Unsafe path in backup: $entryName")
+        }
+        target.parentFile?.mkdirs()
+        val buffer = ByteArray(16 * 1024)
+        var entryBytes = 0
+        target.outputStream().use { out ->
+            while (true) {
+                val read = zip.read(buffer)
+                if (read < 0) break
+                if (read == 0) continue
+                if (read > maxBytes - entryBytes) {
+                    throw BackupFormatException("$entryName is too large to restore")
+                }
+                entryBytes += read
+                accountBytes(read)
+                out.write(buffer, 0, read)
+            }
+        }
     }
+
+    private fun copyStagedDirectory(stagedRoot: File, destinationRoot: File) {
+        if (!stagedRoot.exists() || !stagedRoot.isDirectory) return
+        stagedRoot.walkTopDown()
+            .filter { it.isFile }
+            .forEach { source ->
+                val rel = source.relativeTo(stagedRoot).invariantSeparatorsPath
+                val target = File(destinationRoot, rel)
+                target.parentFile?.mkdirs()
+                source.copyTo(target, overwrite = true)
+            }
+    }
+
+    private fun isSafeRelativePath(path: String): Boolean = LocalDataBackupFormat.isSafeRelativePath(path)
 }

@@ -179,4 +179,70 @@ object OpenAiCompatible {
             .joinToString(", ")
         return "OK ($count models: $names)"
     }
+
+    /**
+     * API keys and bearer tokens may travel over HTTPS, or over cleartext HTTP only to loopback,
+     * RFC1918 LAN, Tailscale CGNAT/MagicDNS, mDNS `.local`, or IPv6 loopback/ULA addresses.
+     * Rejects URL userinfo (`user@host`), backslashes, and lookalike domains (`10.0.0.1.evil.example`).
+     */
+    fun isCredentialTransportAllowed(baseUrl: String): Boolean {
+        val text = baseUrl.trim()
+        if (text.isEmpty() || text.any { it.isWhitespace() || it.code < 0x20 || it == '\\' }) return false
+        val schemeEnd = text.indexOf("://")
+        if (schemeEnd <= 0) return false
+        val scheme = text.substring(0, schemeEnd).lowercase()
+        if (scheme != "http" && scheme != "https") return false
+        val rest = text.substring(schemeEnd + 3)
+        val authority = rest.substringBefore('/').substringBefore('?').substringBefore('#')
+        if (authority.isEmpty() || '@' in authority) return false
+
+        if (authority.startsWith("[")) {
+            val close = authority.indexOf(']')
+            if (close <= 1) return false
+            val ipv6 = authority.substring(1, close).lowercase()
+            val tail = authority.substring(close + 1)
+            if (tail.isNotEmpty()) {
+                if (!tail.startsWith(":") || tail.substring(1).toIntOrNull() !in 1..65535) return false
+            }
+            if (scheme == "https") return true
+            return ipv6 == "::1" || ipv6 == "0:0:0:0:0:0:0:1" || ipv6.startsWith("fc") || ipv6.startsWith("fd")
+        }
+
+        if (authority.count { it == ':' } > 1) return false
+        val host = authority.substringBefore(':').lowercase()
+        if (':' in authority) {
+            val port = authority.substringAfter(':').toIntOrNull()
+            if (port == null || port !in 1..65535) return false
+        }
+        if (host.isBlank()) return false
+        if (scheme == "https") return true
+
+        if (host == "localhost") return true
+        if (host.length > 6 && host.endsWith(".local")) return true
+        if (host.length > 7 && host.endsWith(".ts.net")) return true
+        if ('.' !in host) {
+            // Single-label LAN hostnames are private only when they cannot be parsed as integer/hex IPv4 literals.
+            return host.all { it.isLetterOrDigit() || it == '-' } &&
+                !host.startsWith("0x") &&
+                host.any { it in 'g'..'z' }
+        }
+
+        val rawSegments = host.split('.')
+        if (rawSegments.size != 4) return false
+        val parts = IntArray(4)
+        for (i in 0 until 4) {
+            val seg = rawSegments[i]
+            if (seg.isEmpty() || seg.length > 3 || !seg.all(Char::isDigit) || (seg.length > 1 && seg.startsWith('0'))) {
+                return false
+            }
+            val value = seg.toIntOrNull() ?: return false
+            if (value !in 0..255) return false
+            parts[i] = value
+        }
+        return parts[0] == 10 ||
+            parts[0] == 127 ||
+            (parts[0] == 192 && parts[1] == 168) ||
+            (parts[0] == 172 && parts[1] in 16..31) ||
+            (parts[0] == 100 && parts[1] in 64..127)
+    }
 }

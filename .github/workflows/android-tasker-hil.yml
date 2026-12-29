@@ -24,7 +24,6 @@ on:
 
 permissions:
   contents: read
-  packages: read
 
 # There is one shared lab runner/device set. Never cancel a run that may be midway through
 # Tasker profile import, a physical glasses action, or the explicitly enabled real-email HIL.
@@ -44,10 +43,11 @@ jobs:
       CYANBRIDGE_HIL_UNINSTALL_ON_SIGNATURE_MISMATCH: 'true'
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         env:
           GIT_LFS_SKIP_SMUDGE: '1'
         with:
+          persist-credentials: false
           submodules: recursive
 
       - name: Configure local Android toolchain
@@ -107,13 +107,17 @@ jobs:
 
       - name: Install branch build on emulator
         if: steps.emulator.outputs.available == 'true'
-        run: bash tools/hil/install.sh '${{ steps.emulator.outputs.serial }}'
+        env:
+          EMULATOR_SERIAL: ${{ steps.emulator.outputs.serial }}
+        run: bash tools/hil/install.sh "$EMULATOR_SERIAL"
 
       - name: Run emulator fixture smoke test
         if: steps.emulator.outputs.available == 'true'
+        env:
+          EMULATOR_SERIAL: ${{ steps.emulator.outputs.serial }}
         run: >-
           bash tools/hil/run_instrumentation.sh
-          '${{ steps.emulator.outputs.serial }}'
+          "$EMULATOR_SERIAL"
           emulator
           com.fersaiyan.cyanbridge.hil.HilFixtureSmokeTest
 
@@ -181,21 +185,27 @@ jobs:
 
       - name: Core Tasker HIL preflight
         if: steps.tasker.outputs.available == 'true'
-        run: bash tools/hil/preflight.sh '${{ steps.tasker.outputs.serial }}'
+        env:
+          TASKER_SERIAL: ${{ steps.tasker.outputs.serial }}
+        run: bash tools/hil/preflight.sh "$TASKER_SERIAL"
 
       - name: Clear integration logcat window
         if: steps.tasker.outputs.available == 'true'
-        run: '$ANDROID_HOME/platform-tools/adb -s "${{ steps.tasker.outputs.serial }}" logcat -c'
+        env:
+          TASKER_SERIAL: ${{ steps.tasker.outputs.serial }}
+        run: '"$ANDROID_HOME/platform-tools/adb" -s "$TASKER_SERIAL" logcat -c'
 
       - name: Install branch build on core Tasker HIL target
         if: steps.tasker.outputs.available == 'true'
-        run: bash tools/hil/install.sh '${{ steps.tasker.outputs.serial }}'
+        env:
+          TASKER_SERIAL: ${{ steps.tasker.outputs.serial }}
+        run: bash tools/hil/install.sh "$TASKER_SERIAL"
 
       - name: Sync exact branch Tasker profiles on core target
         if: steps.tasker.outputs.available == 'true'
         env:
           CYANBRIDGE_HIL_SERIAL: ${{ steps.tasker.outputs.serial }}
-        run: bash tools/hil/sync_tasker_profiles.sh '${{ steps.tasker.outputs.serial }}'
+        run: bash tools/hil/sync_tasker_profiles.sh "$CYANBRIDGE_HIL_SERIAL"
 
       - name: Verify or recover core Tasker target after profile import
         id: tasker_ready
@@ -203,10 +213,12 @@ jobs:
         shell: bash
         env:
           CYANBRIDGE_HIL_EMULATOR_AVD: ${{ vars.CYANBRIDGE_HIL_EMULATOR_AVD || '' }}
+          TASKER_SERIAL: ${{ steps.tasker.outputs.serial }}
+          TASKER_KIND: ${{ steps.tasker.outputs.kind }}
         run: |
           set -euo pipefail
-          serial='${{ steps.tasker.outputs.serial }}'
-          kind='${{ steps.tasker.outputs.kind }}'
+          serial="$TASKER_SERIAL"
+          kind="$TASKER_KIND"
           adb="$ANDROID_HOME/platform-tools/adb"
 
           sleep 3
@@ -236,7 +248,7 @@ jobs:
           CYANBRIDGE_HIL_EXPECT_VISUAL_FACT: ${{ steps.tasker_ready.outputs.kind == 'physical' && vars.CYANBRIDGE_HIL_EXPECT_VISUAL_FACT || 'false' }}
         run: >-
           bash tools/hil/run_instrumentation.sh
-          '${{ steps.tasker_ready.outputs.serial }}'
+          "$CYANBRIDGE_HIL_SERIAL"
           hardware
           com.fersaiyan.cyanbridge.hil.HilFixtureSmokeTest,com.fersaiyan.cyanbridge.hil.TaskerLocalAgentHilTest,com.fersaiyan.cyanbridge.hil.AutoDiaryTaskerHilTest,com.fersaiyan.cyanbridge.hil.AiTaskerProfileHilTest,com.fersaiyan.cyanbridge.hil.VisualDiaryHeyCyanHilTest
 
@@ -247,11 +259,14 @@ jobs:
         env:
           CYANBRIDGE_HIL_EMULATOR_AVD: ${{ vars.CYANBRIDGE_HIL_EMULATOR_AVD || '' }}
           GITHUB_TOKEN: ${{ secrets.META_GITHUB_TOKEN }}
+          EMULATOR_SERIAL: ${{ steps.emulator.outputs.serial }}
+          TASKER_KIND: ${{ steps.tasker.outputs.kind }}
+          TASKER_READY_SERIAL: ${{ steps.tasker_ready.outputs.serial }}
         run: |
           set -euo pipefail
           adb="$ANDROID_HOME/platform-tools/adb"
-          serial='${{ steps.emulator.outputs.serial }}'
-          if [ '${{ steps.tasker.outputs.kind }}' = 'physical' ]; then
+          serial="$EMULATOR_SERIAL"
+          if [ "$TASKER_KIND" = 'physical' ]; then
             # The core physical-device step replaced the x86_64 artifacts with universal APKs.
             # Restore compact emulator artifacts before installing on the persistent AVD.
             (
@@ -272,7 +287,7 @@ jobs:
           # If the core suite ran on the physical glasses phone, import this branch's Tasker
           # profiles into the licensed automation emulator too. If it already was the core target,
           # avoid a duplicate five-project import cycle.
-          if [ "$serial" != '${{ steps.tasker_ready.outputs.serial }}' ]; then
+          if [ "$serial" != "$TASKER_READY_SERIAL" ]; then
             CYANBRIDGE_HIL_SERIAL="$serial" bash tools/hil/sync_tasker_profiles.sh "$serial"
             sleep 3
             if [ "$($adb -s "$serial" get-state 2>/dev/null || true)" != "device" ]; then
@@ -293,9 +308,10 @@ jobs:
         shell: bash
         env:
           ENABLE_EMAIL_SEND: ${{ vars.CYANBRIDGE_HIL_ENABLE_EMAIL_SEND || 'false' }}
+          AUTOMATION_SERIAL: ${{ steps.automation_emulator.outputs.serial }}
         run: |
           set -euo pipefail
-          serial='${{ steps.automation_emulator.outputs.serial }}'
+          serial="$AUTOMATION_SERIAL"
           mkdir -p build/hil/results
           python3 tools/hil/serve_web_fixture.py --port 8765 > build/hil/results/web-fixture.log 2>&1 &
           echo $! > build/hil/web-fixture.pid
@@ -333,16 +349,18 @@ jobs:
           CYANBRIDGE_HIL_LOCAL_AI: 'true'
         run: >-
           bash tools/hil/run_instrumentation.sh
-          '${{ steps.automation_emulator.outputs.serial }}'
+          "$CYANBRIDGE_HIL_SERIAL"
           hardware
           com.fersaiyan.cyanbridge.hil.LocalAiTaskerChromeHilTest
 
       - name: Reset Chrome fixture for approved email HIL
         if: vars.CYANBRIDGE_HIL_ENABLE_EMAIL_SEND == 'true'
         shell: bash
+        env:
+          AUTOMATION_SERIAL: ${{ steps.automation_emulator.outputs.serial }}
         run: |
           set -euo pipefail
-          serial='${{ steps.automation_emulator.outputs.serial }}'
+          serial="$AUTOMATION_SERIAL"
           "$ANDROID_HOME/platform-tools/adb" -s "$serial" shell am force-stop com.android.chrome
           "$ANDROID_HOME/platform-tools/adb" -s "$serial" shell am start -W \
             -a android.intent.action.VIEW \
@@ -358,15 +376,17 @@ jobs:
           CYANBRIDGE_HIL_EMAIL_SEND: 'true'
         run: >-
           bash tools/hil/run_instrumentation.sh
-          '${{ steps.automation_emulator.outputs.serial }}'
+          "$CYANBRIDGE_HIL_SERIAL"
           hardware
           com.fersaiyan.cyanbridge.hil.LocalAgentEmailApprovalHilTest
 
       - name: Stop deterministic Chrome fixture
         if: always() && steps.automation_emulator.outputs.serial != ''
         shell: bash
+        env:
+          AUTOMATION_SERIAL: ${{ steps.automation_emulator.outputs.serial }}
         run: |
-          serial='${{ steps.automation_emulator.outputs.serial }}'
+          serial="$AUTOMATION_SERIAL"
           "$ANDROID_HOME/platform-tools/adb" -s "$serial" reverse --remove tcp:8765 >/dev/null 2>&1 || true
           if [ -f build/hil/web-fixture.pid ]; then
             kill "$(cat build/hil/web-fixture.pid)" >/dev/null 2>&1 || true
@@ -378,14 +398,14 @@ jobs:
           CYANBRIDGE_HIL_SERIAL: ${{ steps.automation_emulator.outputs.serial || steps.tasker_ready.outputs.serial || steps.tasker.outputs.serial }}
           CYANBRIDGE_HIL_UPLOAD_VISUAL_DIAGNOSTICS: ${{ vars.CYANBRIDGE_HIL_UPLOAD_VISUAL_DIAGNOSTICS || 'false' }}
         run: |
-          serial='${{ steps.automation_emulator.outputs.serial || steps.tasker_ready.outputs.serial || steps.tasker.outputs.serial }}'
+          serial="$CYANBRIDGE_HIL_SERIAL"
           if [ -n "$serial" ]; then
             bash tools/hil/collect_diagnostics.sh "$serial"
           fi
 
       - name: Upload HIL test output
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: cyanbridge-hil-results-${{ github.sha }}
           path: |
@@ -397,7 +417,7 @@ jobs:
 
       - name: Upload opt-in private visual diagnostics
         if: failure() && vars.CYANBRIDGE_HIL_UPLOAD_VISUAL_DIAGNOSTICS == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: cyanbridge-hil-private-visuals-${{ github.sha }}
           path: build/hil/diagnostics-private/**

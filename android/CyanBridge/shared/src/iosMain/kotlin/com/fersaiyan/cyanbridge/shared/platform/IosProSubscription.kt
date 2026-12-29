@@ -329,6 +329,7 @@ internal object IosProBrowser {
     private var awaitingExternalCheckout = false
 
     fun openCheckout(url: String, onClosed: () -> Unit): Boolean {
+        if (!com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isHttpsUrl(url)) return false
         val target = NSURL.URLWithString(url) ?: return false
         val presenter = IosMediaPlatform.topViewController()
         if (presenter == null) {
@@ -349,6 +350,7 @@ internal object IosProBrowser {
     }
 
     fun openExternally(url: String) {
+        if (!com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isHttpsUrl(url)) return
         val target = NSURL.URLWithString(url) ?: return
         UIApplication.sharedApplication.openURL(target, options = emptyMap<Any?, Any?>(), completionHandler = null)
     }

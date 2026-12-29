@@ -3,15 +3,18 @@ package com.fersaiyan.cyanbridge.shared.live
 import com.fersaiyan.cyanbridge.shared.platform.PlatformLogger
 import com.fersaiyan.cyanbridge.shared.platform.toKotlinBytes
 import com.fersaiyan.cyanbridge.shared.platform.toNSData
+import com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.ObjCSignatureOverride
 import platform.Foundation.NSData
 import platform.Foundation.NSError
 import platform.Foundation.NSHTTPURLResponse
 import platform.Foundation.NSMutableURLRequest
 import platform.Foundation.NSOperationQueue
 import platform.Foundation.NSURL
+import platform.Foundation.NSURLRequest
 import platform.Foundation.NSURLSession
 import platform.Foundation.NSURLSessionConfiguration
 import platform.Foundation.NSURLSessionTask
@@ -63,6 +66,7 @@ internal class IosLiveWebSocket(
     private val task: NSURLSessionWebSocketTask
 
     init {
+        require(UrlSecurityPolicy.isWssUrl(request.url)) { "Gemini Live WebSocket requires wss://" }
         val urlRequest = NSMutableURLRequest(NSURL(string = request.url))
         request.headers.forEach { (name, value) -> urlRequest.setValue(value, forHTTPHeaderField = name) }
         // Also an idle-receive limit on some iOS versions: the 10 s ping keeps data flowing while both sides are silent.
@@ -226,6 +230,17 @@ private class IosLiveSocketDelegate(private val socket: IosLiveWebSocket) : NSOb
         reason: NSData?,
     ) {
         socket.onDidClose(didCloseWithCode, reason)
+    }
+
+    @ObjCSignatureOverride
+    override fun URLSession(
+        session: NSURLSession,
+        task: NSURLSessionTask,
+        willPerformHTTPRedirection: NSHTTPURLResponse,
+        newRequest: NSURLRequest,
+        completionHandler: (NSURLRequest?) -> Unit,
+    ) {
+        completionHandler(null)
     }
 
     override fun URLSession(session: NSURLSession, task: NSURLSessionTask, didCompleteWithError: NSError?) {

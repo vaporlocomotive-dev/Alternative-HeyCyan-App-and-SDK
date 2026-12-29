@@ -1,5 +1,6 @@
 package com.fersaiyan.cyanbridge.glasses.offlineauth.server
 
+import com.fersaiyan.cyanbridge.shared.ai.OpenAiCompatible
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -39,7 +40,10 @@ import javax.crypto.spec.SecretKeySpec
 class HeyCyanServerAuthClient(
     private val config: HeyCyanServerAuthConfig,
     private val globalRegion: Boolean = true,
-    private val http: OkHttpClient = OkHttpClient(),
+    private val http: OkHttpClient = OkHttpClient.Builder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build(),
     private val oaepMgf1Digest: String = "SHA-1",
 ) : HeyCyanServerAuthApi {
 
@@ -54,6 +58,9 @@ class HeyCyanServerAuthClient(
         withContext(Dispatchers.IO) { fetch("sdk/ai/device/auth", mac, challenge, offline = false) }
 
     private fun fetch(path: String, mac: String, challenge: ByteArray, offline: Boolean): ServerSignedTicket {
+        require(OpenAiCompatible.isCredentialTransportAllowed(base)) {
+            "Refusing HeyCyan device-auth request over public cleartext HTTP"
+        }
         val creds = ensureCredentials()
         val normalizedMac = HeyCyanTicketCache.normalize(mac)
         val bodyJson = JSONObject()
@@ -124,6 +131,9 @@ class HeyCyanServerAuthClient(
     }
 
     private fun provision(): HeyCyanAppCredentials {
+        require(OpenAiCompatible.isCredentialTransportAllowed(base)) {
+            "Refusing HeyCyan getGlassesKey bootstrap over public cleartext HTTP"
+        }
         val keyPair = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
         val pubB64 = Base64.getEncoder().encodeToString(keyPair.public.encoded) // X.509 SubjectPublicKeyInfo DER
         val reqJson = JSONObject()

@@ -42,7 +42,11 @@ final class MetaGlassesBridge: NSObject, SdkGlassesBridge {
     static func handle(url: URL) {
         guard
             let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-            components.queryItems?.contains(where: { $0.name == "metaWearablesAction" }) == true
+            components.scheme?.lowercased() == "cyanbridge",
+            let action = components.queryItems?.first(where: { $0.name == "metaWearablesAction" })?.value,
+            !action.isEmpty,
+            action.count <= 256,
+            !action.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F })
         else { return }
         Task { @MainActor in
             do {

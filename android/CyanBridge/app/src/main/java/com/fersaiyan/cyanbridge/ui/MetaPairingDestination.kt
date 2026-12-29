@@ -379,12 +379,7 @@ class MetaPairingDestination : NavScreen() {
         when {
             screenState.debugMockEnabled -> {
                 // Mock bypasses Meta AI install/registration for testing
-                startActivity(
-                    Intent(this, MainActivity::class.java).apply {
-                        putExtra(MainActivity.EXTRA_START_META_IMAGE_QUESTION, true)
-                        addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                    },
-                )
+                startActivity(com.fersaiyan.cyanbridge.ui.main.InternalMainIntentPolicy.createMetaImageQuestionIntent(this))
                 return
             }
             screenState.androidPermissionPermanentlyDenied -> openAppSettings()
@@ -412,12 +407,7 @@ class MetaPairingDestination : NavScreen() {
                 requestingGlassesCameraPermission = true
                 glassesCameraPermissionLauncher.launch(Permission.CAMERA)
             }
-            else -> startActivity(
-                Intent(this, MainActivity::class.java).apply {
-                    putExtra(MainActivity.EXTRA_START_META_IMAGE_QUESTION, true)
-                    addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                },
-            )
+            else -> startActivity(com.fersaiyan.cyanbridge.ui.main.InternalMainIntentPolicy.createMetaImageQuestionIntent(this))
         }
     }
 

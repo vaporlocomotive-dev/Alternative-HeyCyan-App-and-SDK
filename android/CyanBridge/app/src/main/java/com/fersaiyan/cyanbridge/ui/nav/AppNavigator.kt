@@ -103,12 +103,12 @@ class AppNavigator(
     /** Starts the stack without the glasses screen under it (onboarding owns the task). */
     fun startWithoutRoot(intent: Intent) = mutate {
         hasRoot = false
-        push(AppRoute.from(intent) ?: return@mutate, intent)
+        push(AppRoute.from(activity, intent) ?: return@mutate, intent)
     }
 
     /** Applies an intent for this Activity. Returns false when it has no route (the caller shows the root). */
     fun open(intent: Intent): Boolean {
-        val route = AppRoute.from(intent)
+        val route = AppRoute.from(activity, intent)
         val flags = intent.flags
         mutate {
             if (flags and Intent.FLAG_ACTIVITY_CLEAR_TASK != 0 || route == null) {

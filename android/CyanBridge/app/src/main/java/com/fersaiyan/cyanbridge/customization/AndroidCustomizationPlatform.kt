@@ -162,6 +162,7 @@ class AndroidCustomizationPlatform(context: Context) : CustomizationPlatform {
         if (token.isBlank()) return HttpResult(401, """{"error":"missing_token","message":"Sign in to your CyanBridge account first."}""")
         val conn = URL(base + path).openConnection() as HttpURLConnection
         try {
+            conn.instanceFollowRedirects = false
             conn.requestMethod = method
             conn.connectTimeout = 20_000
             conn.readTimeout = readTimeoutMs

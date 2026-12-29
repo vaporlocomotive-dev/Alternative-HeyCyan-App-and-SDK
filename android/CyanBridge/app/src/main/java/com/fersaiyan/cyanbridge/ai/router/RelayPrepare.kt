@@ -47,7 +47,7 @@ object RelayPrepare {
         if (current != null && current.expiresAtElapsedMs - now > REUSE_MIN_LEFT_MS) return
         val token = runCatching { ProSubscriptionServerPrefs.getApiToken(context) }.getOrDefault("").trim()
         val baseUrl = runCatching { AiProviderPrefs.getRelayBaseUrl(context) }.getOrNull()?.trim()?.trimEnd('/')
-        if (token.isBlank() || baseUrl == null || !(baseUrl.startsWith("https://") || baseUrl.startsWith("http://"))) return
+        if (token.isBlank() || baseUrl == null || !com.fersaiyan.cyanbridge.shared.ai.OpenAiCompatible.isCredentialTransportAllowed(baseUrl)) return
         if (!inFlight.compareAndSet(false, true)) return
         val request = runCatching {
             Request.Builder()

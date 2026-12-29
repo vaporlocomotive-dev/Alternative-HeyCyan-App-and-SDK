@@ -100,8 +100,10 @@ class MiniappInstaller(private val store: MiniappStore) {
     private fun get(url: String, maxBytes: Int, etag: String?): Response {
         var current = url
         repeat(MAX_REDIRECTS + 1) {
-            if (!current.startsWith("https://")) throw MiniappException("Only https:// URLs are fetched")
-            val connection = URL(current).openConnection() as HttpURLConnection
+            val parsed = MiniappHttpSecurityPolicy.validatePublicHttpsUrl(current)
+            val fromDomain = MiniappSource.registrableDomain(parsed.host)
+                ?: throw MiniappException("Only public domain names are allowed")
+            val connection = parsed.openConnection() as HttpURLConnection
             try {
                 connection.instanceFollowRedirects = false
                 connection.useCaches = false
@@ -115,9 +117,9 @@ class MiniappInstaller(private val store: MiniappStore) {
                     in 300..399 -> {
                         if (status == HttpURLConnection.HTTP_NOT_MODIFIED) return Response(status, null, connection.getHeaderField("ETag") ?: etag, current)
                         val location = connection.getHeaderField("Location") ?: throw MiniappException("Redirect without a location")
-                        val next = URL(URL(current), location).toString()
-                        val fromDomain = MiniappSource.registrableDomain(URL(current).host)
-                        if (MiniappSource.registrableDomain(URL(next).host) != fromDomain) throw MiniappException("The miniapp URL redirects to another site")
+                        val next = URL(parsed, location).toString()
+                        val nextDomain = MiniappSource.registrableDomain(URL(next).host)
+                        if (nextDomain == null || nextDomain != fromDomain) throw MiniappException("The miniapp URL redirects to another site")
                         current = next
                         return@repeat
                     }

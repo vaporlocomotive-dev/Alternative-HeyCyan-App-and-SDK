@@ -9,7 +9,7 @@ import com.fersaiyan.cyanbridge.shared.backup.BackupFormatException
 import com.fersaiyan.cyanbridge.shared.backup.BackupPrefValue
 import com.fersaiyan.cyanbridge.shared.backup.BackupPrefsJson
 import com.fersaiyan.cyanbridge.shared.backup.BackupPrefsMapper
-import com.fersaiyan.cyanbridge.shared.backup.BackupZipEntry
+import com.fersaiyan.cyanbridge.shared.backup.BackupZipLimits
 import com.fersaiyan.cyanbridge.shared.backup.BackupZipReader
 import com.fersaiyan.cyanbridge.shared.backup.BackupZipSink
 import com.fersaiyan.cyanbridge.shared.backup.BackupZipWriter
@@ -36,9 +36,12 @@ import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.value
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSNumber
+import platform.Foundation.NSTemporaryDirectory
+import platform.Foundation.NSUUID
 import platform.Foundation.NSUserDefaults
 import platform.posix.fclose
 import platform.posix.fopen
@@ -115,91 +118,82 @@ internal class IosLocalDataBackup(
         if (BackupZipReader.isZip(bytes)) importZip(bytes) else importLegacyJson(bytes)
 
     private suspend fun importZip(archive: ByteArray): BackupCounts {
-        val entries = withContext(Dispatchers.IO) { BackupZipReader.entries(archive) }
-            .filter { it.name.startsWith(LocalDataBackupFormat.ROOT) }
-        if (entries.isEmpty()) throw BackupFormatException(NOT_A_BACKUP)
-        clearFirst()
-
         val now = platformCurrentTimeMillis()
-        var manifestText: String? = null
-        var chatsText: String? = null
-        var prefsText: String? = null
-        var vaultText: String? = null
-        var notesText: String? = null
-        var memoryFiles = 0
-        val recordingFiles = mutableListOf<String>()
-        val recordingsRoot = meetingRecorder.recordingsDirectory
-        withContext(Dispatchers.IO) {
-            fun read(entry: BackupZipEntry) = BackupZipReader.read(archive, entry, IosZlibInflater)
-            for (entry in entries) {
-                val name = entry.name
-                when {
-                    name == LocalDataBackupFormat.MANIFEST_ENTRY -> manifestText = read(entry).decodeToString()
-                    name == LocalDataBackupFormat.CHATS_ENTRY -> chatsText = read(entry).decodeToString()
-                    name == LocalDataBackupFormat.PREFS_ENTRY -> prefsText = read(entry).decodeToString()
-                    name == LocalDataBackupFormat.VAULT_ENTRY -> vaultText = read(entry).decodeToString()
-                    name == LocalDataBackupFormat.NOTES_ENTRY -> notesText = read(entry).decodeToString()
-                    name.startsWith(LocalDataBackupFormat.MEMORY_PREFIX) -> {
-                        val relative = name.removePrefix(LocalDataBackupFormat.MEMORY_PREFIX)
-                        if (LocalDataBackupFormat.isSafeRelativePath(relative)) {
-                            backupWriteFile("$memoryRoot/$relative", read(entry))
-                            memoryFiles++
-                        }
-                    }
-                    name.startsWith(LocalDataBackupFormat.RECORDINGS_PREFIX) -> {
-                        val relative = name.removePrefix(LocalDataBackupFormat.RECORDINGS_PREFIX)
-                        if (LocalDataBackupFormat.isSafeRelativePath(relative)) {
-                            backupWriteFile("$recordingsRoot/$relative", read(entry))
-                            recordingFiles += relative
-                        }
-                    }
+        val stagingRoot = "${NSTemporaryDirectory()}cyanbridge_import_${NSUUID().UUIDString}"
+        val stagedMemoryRoot = "$stagingRoot/memory"
+        val stagedRecordingsRoot = "$stagingRoot/recordings"
+        try {
+            // Validate size caps, inflate, verify CRC-32, parse JSON, and stage binary files BEFORE clearing existing data.
+            val staged = withContext(Dispatchers.IO) {
+                LocalDataBackupFormat.validateAndStageZip(
+                    archive = archive,
+                    inflater = IosZlibInflater,
+                    nowMs = now,
+                    onMemoryFile = { relative, bytes -> backupWriteFile("$stagedMemoryRoot/$relative", bytes) },
+                    onRecordingFile = { relative, bytes -> backupWriteFile("$stagedRecordingsRoot/$relative", bytes) },
+                )
+            }
+            clearFirst()
+
+            val recordingsRoot = meetingRecorder.recordingsDirectory
+            withContext(Dispatchers.IO) {
+                backupListFiles(stagedMemoryRoot).forEach { relative ->
+                    val bytes = IosMediaPlatform.readFile("$stagedMemoryRoot/$relative")
+                        ?: throw IllegalStateException("Could not restore ${relative.substringAfterLast('/')}")
+                    backupWriteFile("$memoryRoot/$relative", bytes)
+                }
+                backupListFiles(stagedRecordingsRoot).forEach { relative ->
+                    val bytes = IosMediaPlatform.readFile("$stagedRecordingsRoot/$relative")
+                        ?: throw IllegalStateException("Could not restore ${relative.substringAfterLast('/')}")
+                    backupWriteFile("$recordingsRoot/$relative", bytes)
                 }
             }
+
+            // Android restoreChats: a new chat per backup chat.
+            staged.restoredChats.forEach { (chat, messages) ->
+                chatRepository.insertChat(chat)
+                messages.forEach { chatRepository.insertMessage(it) }
+            }
+
+            // Android restorePrefs; this app's own stores only come back from an iOS backup.
+            val prefsFiles = staged.parsedPrefs?.let {
+                BackupPrefsMapper().restore(IosPrefsDomainStore(), it, fromSamePlatform = staged.fromIos)
+            } ?: 0
+
+            // Android: vaultJson?.let(MemoryVaultService::importSnapshotJsonBlocking).
+            staged.vaultSnapshot?.let { VaultSnapshotCodec.write(database.memoryVaultDao(), it) }
+
+            staged.notes.forEach { notesRepository.insertNote(it) }
+
+            withContext(Dispatchers.Main) {
+                // Recordings the restored meeting list does not name (every Android recording) still show in Media.
+                meetingRecorder.registerImportedFiles(staged.recordingRelativePaths)
+                // The restored app language takes effect at once, as choosing it in Settings does.
+                val language = AssistantPrefs.Language.selected.get() ?: "SYSTEM"
+                if (language != IosAppLanguage.selectedId) IosAppLanguage.select(language)
+            }
+
+            return BackupCounts(
+                threadCount = staged.restoredChats.size,
+                messageCount = staged.restoredChats.sumOf { it.messages.size },
+                memoryFileCount = staged.memoryFileCount,
+                recordingFileCount = staged.recordingRelativePaths.size,
+                vaultItemCount = staged.vaultSnapshot?.vaultItems?.size ?: 0,
+                prefsFileCount = prefsFiles,
+                noteCount = staged.notes.size,
+            )
+        } finally {
+            withContext(NonCancellable + Dispatchers.IO) {
+                NSFileManager.defaultManager.removeItemAtPath(stagingRoot, error = null)
+            }
         }
-
-        // Android restoreChats: a new chat per backup chat.
-        val restoredChats = chatsText
-            ?.let { LocalDataBackupFormat.planChatRestore(LocalDataBackupFormat.parseChats(it), now) }
-            .orEmpty()
-        restoredChats.forEach { (chat, messages) ->
-            chatRepository.insertChat(chat)
-            messages.forEach { chatRepository.insertMessage(it) }
-        }
-
-        // Android restorePrefs; this app's own stores only come back from an iOS backup.
-        val fromIos = LocalDataBackupFormat.manifestPlatform(manifestText) == LocalDataBackupFormat.PLATFORM_IOS
-        val prefsFiles = prefsText?.let {
-            BackupPrefsMapper().restore(IosPrefsDomainStore(), BackupPrefsJson.parse(it), fromSamePlatform = fromIos)
-        } ?: 0
-
-        // Android: vaultJson?.let(MemoryVaultService::importSnapshotJsonBlocking).
-        val vault = vaultText?.let { VaultSnapshotCodec.decode(it, now) }
-        vault?.let { VaultSnapshotCodec.write(database.memoryVaultDao(), it) }
-
-        val notes = notesText?.let { LocalDataBackupFormat.parseNotes(it, now) }.orEmpty()
-        notes.forEach { notesRepository.insertNote(it) }
-
-        withContext(Dispatchers.Main) {
-            // Recordings the restored meeting list does not name (every Android recording) still show in Media.
-            meetingRecorder.registerImportedFiles(recordingFiles)
-            // The restored app language takes effect at once, as choosing it in Settings does.
-            val language = AssistantPrefs.Language.selected.get() ?: "SYSTEM"
-            if (language != IosAppLanguage.selectedId) IosAppLanguage.select(language)
-        }
-
-        return BackupCounts(
-            threadCount = restoredChats.size,
-            messageCount = restoredChats.sumOf { it.messages.size },
-            memoryFileCount = memoryFiles,
-            recordingFileCount = recordingFiles.size,
-            vaultItemCount = vault?.vaultItems?.size ?: 0,
-            prefsFileCount = prefsFiles,
-            noteCount = notes.size,
-        )
     }
 
     /** The JSON backup of iOS builds before 2.6.1 ("cyanbridge-ios-backup-v1"): chats and notes, now overwriting. */
     private suspend fun importLegacyJson(bytes: ByteArray): BackupCounts {
+        if (bytes.size > BackupZipLimits.MAX_TEXT_ENTRY_BYTES) {
+            throw BackupFormatException("Backup file is too large to restore")
+        }
         val backup = LegacyIosBackup.parse(bytes.decodeToString()) ?: throw BackupFormatException(NOT_A_BACKUP)
         clearFirst()
         backup.chats.forEach { item ->

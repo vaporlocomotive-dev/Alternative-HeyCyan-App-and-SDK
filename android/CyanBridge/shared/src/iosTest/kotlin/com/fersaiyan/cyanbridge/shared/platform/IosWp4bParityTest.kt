@@ -27,6 +27,10 @@ class IosWp4bParityTest {
         assertTrue(IosGlassesGuideRepository.isAllowedAssetUrl("https://cdn.example.com/a.mp4"))
         assertFalse(IosGlassesGuideRepository.isAllowedAssetUrl("http://cdn.example.com/a.mp4"))
         assertFalse(IosGlassesGuideRepository.isAllowedAssetUrl("https:///a.mp4"))
+        assertFalse(IosGlassesGuideRepository.isAllowedAssetUrl("https://127.0.0.1/a.mp4"))
+        assertFalse(IosGlassesGuideRepository.isAllowedAssetUrl("https://192.168.1.1/a.mp4"))
+        assertFalse(IosGlassesGuideRepository.isAllowedAssetUrl("https://localhost/a.mp4"))
+        assertFalse(IosGlassesGuideRepository.isAllowedAssetUrl("https://user:pass@cdn.example.com/a.mp4"))
     }
 
     @Test

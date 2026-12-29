@@ -130,7 +130,11 @@ class MentraOtaAdapter(private val manager: MentraLiveManager, scope: CoroutineS
     }
 
     private fun fetchJson(url: String): JSONObject {
+        require(com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isHttpsUrl(url)) {
+            "Mentra OTA manifest URL must use HTTPS"
+        }
         val connection = URL(url).openConnection() as HttpURLConnection
+        connection.instanceFollowRedirects = false
         connection.connectTimeout = 15_000
         connection.readTimeout = 15_000
         try {

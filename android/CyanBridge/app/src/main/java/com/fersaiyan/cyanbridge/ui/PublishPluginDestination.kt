@@ -59,10 +59,14 @@ private suspend fun submitPluginToServer(
     taskerNetLink: String,
 ): Boolean = withContext(Dispatchers.IO) {
     runCatching {
-        val relayUrl = AiProviderPrefs.getRelayBaseUrl(context)
+        val relayUrl = AiProviderPrefs.getRelayBaseUrl(context).trim().trimEnd('/')
+        require(com.fersaiyan.cyanbridge.shared.ai.OpenAiCompatible.isCredentialTransportAllowed(relayUrl)) {
+            "Plugin submission requires a secure relay URL"
+        }
         val connection = java.net.URL("$relayUrl/plugins/submit").openConnection()
             as java.net.HttpURLConnection
         try {
+            connection.instanceFollowRedirects = false
             connection.requestMethod = "POST"
             connection.setRequestProperty("Content-Type", "application/json")
             connection.connectTimeout = 5_000

@@ -10,6 +10,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -134,7 +135,8 @@ object TaskerAgentBridge {
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action != TaskerAgentContract.ACTION_RESPONSE) return
+            if (context == null || intent?.action != TaskerAgentContract.ACTION_RESPONSE) return
+            if (!TaskerBroadcastSenderPolicy.isAllowedSender(this, context)) return
 
             // Preferred Tasker-friendly response format: one JSON envelope extra. Tasker's
             // JavaScript sendIntent helper has a deliberately small extras surface, so putting
@@ -150,19 +152,24 @@ object TaskerAgentBridge {
             val requestId = intent.getStringExtra(TaskerAgentContract.EXTRA_REQUEST_ID) ?: return
             val expected = pending[requestId] ?: return
             val token = intent.getStringExtra(TaskerAgentContract.EXTRA_CALLBACK_TOKEN) ?: return
-            if (token != expected.token) return
+            if (!tokensEqual(token, expected.token)) return
 
+            val payload = intent.getStringExtra(TaskerAgentContract.EXTRA_PAYLOAD)
+                ?.takeIf { it.length <= MAX_COMPACT_RESPONSE_CHARS }
+            val error = intent.getStringExtra(TaskerAgentContract.EXTRA_ERROR)
+                ?.take(MAX_ERROR_CHARS)
             expected.deferred.complete(
                 Response(
                     success = intent.getBooleanExtra(TaskerAgentContract.EXTRA_SUCCESS, false),
-                    payload = intent.getStringExtra(TaskerAgentContract.EXTRA_PAYLOAD),
-                    error = intent.getStringExtra(TaskerAgentContract.EXTRA_ERROR),
+                    payload = payload,
+                    error = error,
                 )
             )
         }
     }
 
     private fun completeCompactResponse(raw: String) {
+        if (raw.length > MAX_COMPACT_RESPONSE_CHARS) return
         val envelope = runCatching { JSONObject(raw) }.getOrNull() ?: return
         if (envelope.optInt(TaskerAgentContract.EXTRA_VERSION, -1) != TaskerAgentContract.VERSION) return
 
@@ -170,7 +177,7 @@ object TaskerAgentBridge {
             ?: return
         val expected = pending[requestId] ?: return
         val token = envelope.optString(TaskerAgentContract.EXTRA_CALLBACK_TOKEN)
-        if (token != expected.token) return
+        if (!tokensEqual(token, expected.token)) return
 
         expected.deferred.complete(
             Response(
@@ -178,10 +185,14 @@ object TaskerAgentBridge {
                 payload = envelope.optString(TaskerAgentContract.EXTRA_PAYLOAD)
                     .takeIf { it.isNotBlank() && it != "null" },
                 error = envelope.optString(TaskerAgentContract.EXTRA_ERROR)
-                    .takeIf { it.isNotBlank() && it != "null" },
+                    .takeIf { it.isNotBlank() && it != "null" }
+                    ?.take(MAX_ERROR_CHARS),
             )
         )
     }
+
+    private fun tokensEqual(actual: String, expected: String): Boolean =
+        MessageDigest.isEqual(actual.toByteArray(Charsets.UTF_8), expected.toByteArray(Charsets.UTF_8))
 
     private fun randomToken(): String {
         val bytes = ByteArray(24)
@@ -191,4 +202,6 @@ object TaskerAgentBridge {
 
     private const val TASKER_PACKAGE = "net.dinglisch.android.taskerm"
     private const val AUTOINPUT_PACKAGE = "com.joaomgcd.autoinput"
+    internal const val MAX_COMPACT_RESPONSE_CHARS = 2 * 1024 * 1024
+    private const val MAX_ERROR_CHARS = 1_024
 }

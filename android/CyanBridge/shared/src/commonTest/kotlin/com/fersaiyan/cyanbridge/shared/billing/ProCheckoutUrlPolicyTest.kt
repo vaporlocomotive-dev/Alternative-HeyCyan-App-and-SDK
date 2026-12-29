@@ -32,6 +32,8 @@ class ProCheckoutUrlPolicyTest {
         assertTrue(ProCheckoutUrlPolicy.isHttps("HTTPS://cyanbridgelabs.com"))
         assertFalse(ProCheckoutUrlPolicy.isHttps("http://cyanbridgelabs.com/web-subscribe"))
         assertFalse(ProCheckoutUrlPolicy.isHttps("https:///web-subscribe"))
+        assertFalse(ProCheckoutUrlPolicy.isHttps("https://user:pass@cyanbridgelabs.com/web-subscribe"))
+        assertFalse(ProCheckoutUrlPolicy.isHttps("https://evil\\@cyanbridgelabs.com/web-subscribe"))
         assertFalse(ProCheckoutUrlPolicy.isHttps("javascript:alert(1)"))
     }
 

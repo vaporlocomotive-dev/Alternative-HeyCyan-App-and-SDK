@@ -272,14 +272,31 @@ internal object QnnSkels {
         if (target.isFile && target.length() == pin.bytes && sha256(target) == pin.sha256) return target
         target.parentFile?.mkdirs()
         val part = File(target.parentFile, "$name.part")
-        val connection = (java.net.URL(url(manifest, name)).openConnection() as java.net.HttpURLConnection).apply {
-            instanceFollowRedirects = true // GitHub answers with a redirect to its asset CDN
-            connectTimeout = 20_000
-            readTimeout = 30_000
+        var currentUrl = url(manifest, name)
+        if (!com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isPublicHttpsUrl(currentUrl)) {
+            error("Refusing unsafe NPU runtime download URL.")
         }
+        var connection = openVerifiedConnection(currentUrl)
         try {
-            if (connection.responseCode !in 200..299) {
-                error("NPU runtime download failed (HTTP ${connection.responseCode}).")
+            var redirects = 0
+            var status = connection.responseCode
+            while (status in setOf(301, 302, 303, 307, 308)) {
+                val location = connection.getHeaderField("Location")
+                connection.disconnect()
+                if (location.isNullOrBlank() || redirects >= 5) {
+                    error("NPU runtime download redirected too many times.")
+                }
+                val resolved = runCatching { java.net.URL(java.net.URL(currentUrl), location).toString() }.getOrNull()
+                if (!isAllowedDownloadRedirect(currentUrl, resolved)) {
+                    error("Refusing unsafe NPU runtime download redirect.")
+                }
+                currentUrl = resolved!!
+                redirects++
+                connection = openVerifiedConnection(currentUrl)
+                status = connection.responseCode
+            }
+            if (status !in 200..299) {
+                error("NPU runtime download failed (HTTP $status).")
             }
             val digest = java.security.MessageDigest.getInstance("SHA-256")
             var done = 0L
@@ -308,6 +325,20 @@ internal object QnnSkels {
             if (part.exists()) part.delete()
         }
     }
+
+    internal fun isAllowedDownloadRedirect(fromUrl: String, toUrl: String?): Boolean =
+        com.fersaiyan.cyanbridge.shared.security.UrlSecurityPolicy.isSafeRedirectTarget(
+            fromUrl = fromUrl,
+            toUrl = toUrl,
+            allowCrossOriginHttps = true,
+        )
+
+    private fun openVerifiedConnection(url: String): java.net.HttpURLConnection =
+        (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
+            instanceFollowRedirects = false
+            connectTimeout = 20_000
+            readTimeout = 30_000
+        }
 
     private fun sha256(file: File): String {
         val digest = java.security.MessageDigest.getInstance("SHA-256")

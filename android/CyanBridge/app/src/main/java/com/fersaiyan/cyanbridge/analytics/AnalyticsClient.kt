@@ -367,8 +367,13 @@ object AnalyticsClient {
     private fun postJson(context: Context, path: String, body: JSONObject): Int {
         // Pre-launch robots accept the sharing prompt and would count as installs and active users.
         check(!com.fersaiyan.cyanbridge.diagnostics.TestLabEnvironment.isTestLab(context)) { "Firebase Test Lab device" }
-        val connection = URL("$SERVICE_BASE_URL$path").openConnection() as HttpURLConnection
+        val targetUrl = "$SERVICE_BASE_URL$path"
+        require(com.fersaiyan.cyanbridge.shared.ai.OpenAiCompatible.isCredentialTransportAllowed(targetUrl)) {
+            "Analytics endpoint must use HTTPS"
+        }
+        val connection = URL(targetUrl).openConnection() as HttpURLConnection
         return try {
+            connection.instanceFollowRedirects = false
             connection.requestMethod = "POST"
             connection.connectTimeout = CONNECT_TIMEOUT_MS
             connection.readTimeout = READ_TIMEOUT_MS

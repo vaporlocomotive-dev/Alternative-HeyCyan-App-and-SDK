@@ -230,6 +230,8 @@ private class AndroidEyevueCameraLink(context: Context, private val manager: Eye
             // The camera chip may answer only after it has written the image; the Bluetooth result is what
             // counts, so a missing answer after the last byte is not a failure (the vendor app waits 30 s).
             .readTimeout(60, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .retryOnConnectionFailure(false)
             .build()
     }

@@ -140,7 +140,9 @@ internal object IosBackgroundFallbackRelaySettings : RelaySettings by IosRelaySe
         get() = buildMap {
             putAll(IosRelaySettings.headers)
             val token = IosProAccountPlatform.apiToken()
-            if (token.isNotBlank()) put("Authorization", "Bearer $token")
+            if (token.isNotBlank() && com.fersaiyan.cyanbridge.shared.ai.OpenAiCompatible.isCredentialTransportAllowed(baseUrl)) {
+                put("Authorization", "Bearer $token")
+            }
         }
 }
 

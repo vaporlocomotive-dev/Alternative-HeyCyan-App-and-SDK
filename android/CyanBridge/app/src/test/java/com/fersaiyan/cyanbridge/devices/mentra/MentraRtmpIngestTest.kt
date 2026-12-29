@@ -122,6 +122,15 @@ class MentraRtmpIngestTest {
         }
         val other = URL(url.replace("token.ts", "other.ts")).openConnection() as HttpURLConnection
         assertEquals(404, other.responseCode)
+
+        val portNum = URL(url).port
+        fun sendRaw(raw: String): String = Socket("127.0.0.1", portNum).use { socket ->
+            socket.soTimeout = 2_000
+            socket.getOutputStream().apply { write(raw.toByteArray()); flush() }
+            String(socket.getInputStream().readBytes())
+        }
+        assertTrue(sendRaw("GET /token.ts HTTP/1.1\r\nHost: 127.0.0.1:$portNum\r\nOrigin: https://evil.example\r\n\r\n").contains("403"))
+        assertTrue(sendRaw("GET /token.ts HTTP/1.1\r\nHost: rebind.attacker.example:$portNum\r\n\r\n").contains("403"))
     }
 
     private fun readFully(input: InputStream, count: Int): ByteArray {

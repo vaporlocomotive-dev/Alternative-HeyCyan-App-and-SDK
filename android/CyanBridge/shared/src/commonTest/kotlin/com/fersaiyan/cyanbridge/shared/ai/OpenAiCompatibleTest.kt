@@ -5,6 +5,7 @@ import com.fersaiyan.cyanbridge.shared.ai.OpenAiCompatible.StreamLine
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class OpenAiCompatibleTest {
@@ -111,5 +112,45 @@ class OpenAiCompatibleTest {
             "OK (6 models: a, b, c, d, e)",
             OpenAiCompatible.healthSummary(200, """{"data":[{"id":"a"},{"id":"b"},{"id":"c"},{"id":"d"},{"id":"e"},{"id":"f"}]}"""),
         )
+    }
+
+    @Test
+    fun credentialTransportAllowsHttpsAndPrivateHostsButRejectsSpoofedCleartextHosts() {
+        listOf(
+            "https://api.openai.com/v1",
+            "https://cyanbridge.vercel.app",
+            "http://localhost:11434/v1",
+            "http://127.0.0.1:8080/v1",
+            "http://10.0.0.5:8000/v1",
+            "http://192.168.1.50:11434/v1",
+            "http://172.20.10.2:8080/v1",
+            "http://100.100.10.20:8080/v1",
+            "http://[::1]:11434/v1",
+            "http://[fd12:3456::1]:8080/v1",
+            "http://macstudio.local:11434/v1",
+            "http://desktop.example-tailnet.ts.net:8080/v1",
+        ).forEach { allowed ->
+            assertTrue(OpenAiCompatible.isCredentialTransportAllowed(allowed), "Expected allowed: $allowed")
+        }
+
+        listOf(
+            "http://evil.example.com/v1",
+            "http://10.0.0.1.evil.example:8080/v1",
+            "http://192.168.1.1.nip.io/v1",
+            "http://127.0.0.1.attacker.com/v1",
+            "http://desktop.ts.net.evil.example:8080/v1",
+            "http://localhost:80@evil.example/v1",
+            "http://127.0.0.1@evil.example/v1",
+            "https://user:pass@api.openai.com/v1",
+            "http://2130706433/v1",
+            "http://0x5db8d822/v1",
+            "http://010.0.0.1/v1",
+            "http://8.8.8.8:8080/v1",
+            "http://172.32.0.1:8080/v1",
+            "http://100.128.0.1:8080/v1",
+            "ftp://127.0.0.1/v1",
+        ).forEach { rejected ->
+            assertFalse(OpenAiCompatible.isCredentialTransportAllowed(rejected), "Expected rejected: $rejected")
+        }
     }
 }

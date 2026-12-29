@@ -690,7 +690,7 @@ private class SpeechDelegate : NSObject(), AVSpeechSynthesizerDelegateProtocol {
     @ObjCSignatureOverride
     override fun speechSynthesizer(synthesizer: AVSpeechSynthesizer, didStartSpeechUtterance: AVSpeechUtterance) {
         progress++
-        PlatformLogger.i("IosSpeech", "start (${IosBackgroundExecution.stateName}): ${didStartSpeechUtterance.speechString.take(40)}")
+        PlatformLogger.i("IosSpeech", "start (${IosBackgroundExecution.stateName}): ${didStartSpeechUtterance.speechString.length} chars")
         IosQuestionLatency.utteranceStarted(didStartSpeechUtterance.speechString)
     }
 
@@ -707,7 +707,7 @@ private class SpeechDelegate : NSObject(), AVSpeechSynthesizerDelegateProtocol {
     @ObjCSignatureOverride
     override fun speechSynthesizer(synthesizer: AVSpeechSynthesizer, didFinishSpeechUtterance: AVSpeechUtterance) {
         utteranceEnded()
-        PlatformLogger.i("IosSpeech", "finish ($pending pending): ${didFinishSpeechUtterance.speechString.take(40)}")
+        PlatformLogger.i("IosSpeech", "finish ($pending pending): ${didFinishSpeechUtterance.speechString.length} chars")
         if (pending == 0) IosQuestionLatency.step("answer finished speaking")
     }
 
